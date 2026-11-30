@@ -335,7 +335,7 @@ export function parseModelList(json) {
 //   - 只保留白名单字段；
 //   - system 消息改 developer；
 //   - 工具整体包进一个 namespace；
-//   - 丢掉 reasoning/item_reference 等 store:false 下不该重放的输入项。
+//   - 无状态续答时保留自带密文的推理条目，跳过只有引用的历史项。
 // 返回新对象，不修改入参。
 export function normalizeResponsesBody(body) {
   if (!isObject(body)) throw new Error('Responses request body must be an object')
@@ -353,8 +353,10 @@ export function normalizeResponsesBody(body) {
     next.input = next.input
       .filter(function (item) {
         if (!isObject(item)) return false
-        if (item.type === 'reasoning' || item.type === 'item_reference') return false
-        return true
+        if (item.type === 'reasoning') {
+          return typeof item.encrypted_content === 'string' && item.encrypted_content.trim().length > 0
+        }
+        return item.type !== 'item_reference'
       })
       .map(function (item) {
         if (item.role === 'system') return Object.assign({}, item, { role: 'developer' })

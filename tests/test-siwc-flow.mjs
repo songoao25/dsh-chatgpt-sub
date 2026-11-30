@@ -34,7 +34,7 @@ import { normalizeResponsesBody, parseModelList, buildAuthorizeUrl, parseCallbac
   assert.equal(body.top_p, undefined)
   assert.equal(body.metadata, undefined)
   assert.equal(body.prompt_cache_retention, undefined)
-  assert.equal(body.input.length, 2, 'reasoning items are dropped')
+  assert.equal(body.input.length, 2, 'reasoning without encrypted content is dropped')
   assert.equal(body.input[0].role, 'developer', 'system becomes developer')
   assert.equal(body.tools.length, 1)
   assert.equal(body.tools[0].type, 'namespace')
@@ -42,6 +42,33 @@ import { normalizeResponsesBody, parseModelList, buildAuthorizeUrl, parseCallbac
   assert.equal(body.tools[0].tools[0].name, 'Read')
   assert.equal(body.tool_choice, 'auto')
   console.log('normalizeResponsesBody: PASS')
+}
+
+function replayHistory() {
+  const reasoning = {
+    type: 'reasoning', id: 'rs_complete', encrypted_content: 'opaque-payload',
+    status: 'completed', summary: [{ type: 'summary_text', text: 'A summary' }],
+  }
+  const call = { type: 'function_call', call_id: 'call_1', name: 'Read', arguments: '{}' }
+  const result = { type: 'function_call_output', call_id: 'call_1', output: '37' }
+  const input = [
+    { type: 'reasoning', id: 'rs_id_only', summary: [] },
+    reasoning, call,
+    { type: 'item_reference', id: 'rs_complete' },
+    { type: 'reasoning', encrypted_content: '' },
+    { type: 'reasoning', encrypted_content: '   ' },
+    { type: 'reasoning', encrypted_content: 42 },
+    result,
+  ]
+  return { input, expected: [reasoning, call, result] }
+}
+
+{
+  const { input, expected } = replayHistory()
+  const original = structuredClone(input)
+  const body = normalizeResponsesBody({ input })
+  assert.deepEqual(body.input, expected, 'replay the complete encrypted item in order')
+  assert.deepEqual(input, original, 'preserve the original history')
 }
 
 {
@@ -107,6 +134,7 @@ const sections = { 'llm-pi-ai': { providers: {} } }
 let selection = { provider: 'deepseek-official', model: 'synthetic' }
 let nonceSeen = null
 let tokenCalls = 0
+let forwardedResponseRequest
 
 const credentials = {
   async readRecord(key) { return records.get(key) },
@@ -161,6 +189,10 @@ globalThis.fetch = async function (url, options) {
       { slug: 'gpt-6.1-sol', display_name: 'GPT-6.1 Sol', visibility: 'list' },
       { slug: 'gpt-5.6-sol', display_name: 'GPT-5.6 Sol', visibility: 'list' },
     ] }), { status: 200, headers: { 'content-type': 'application/json' } })
+  }
+  if (target === 'https://api.openai.com/v1/responses' && options.method === 'POST') {
+    forwardedResponseRequest = JSON.parse(options.body)
+    return new Response('data: {"type":"response.completed"}\n\n', { headers: { 'content-type': 'text/event-stream' } })
   }
   throw new Error('unexpected fetch: ' + target)
 }
@@ -234,6 +266,17 @@ try {
   assert.ok(nonceSeen)
   assert.ok(existsSync(process.env.DSH_CHATGPT_BIND_FILE))
   console.log('SIWC OAuth loopback + route + session: PASS')
+
+  const { input, expected } = replayHistory()
+  const response = await originalFetch(routeConfig.baseURL + '/responses', {
+    method: 'POST',
+    headers: { authorization: 'Bearer synthetic-access', 'content-type': 'application/json' },
+    body: JSON.stringify({ model: 'gpt-6.1-sol', input, store: true, stream: false }),
+  })
+  assert.equal(response.status, 200)
+  assert.equal(await response.text(), 'data: {"type":"response.completed"}\n\n')
+  assert.deepEqual(forwardedResponseRequest, { model: 'gpt-6.1-sol', input: expected, store: false, stream: true })
+  console.log('stateless encrypted reasoning replay through the proxy: PASS')
 
   const unbound = await (await originalFetch(base + 'unbindCodex', { method: 'POST', headers: { 'content-type': 'application/json' }, body: '{}' })).json()
   assert.equal(unbound.ok, true)
