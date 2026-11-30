@@ -12,7 +12,7 @@
 import assert from 'node:assert/strict'
 import { createServer } from 'node:http'
 import { generateKeyPairSync, sign } from 'node:crypto'
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { parseModelList } from '../src/siwc.js'
@@ -278,6 +278,60 @@ function seedFlag(overrides) {
 }
 
 // =====================================================================================
+// Cached id/name-only bindings must gain capabilities without signing in again.
+{
+  const ids = ['discovered', 'disabled', 'override', 'off-supported', 'custom-off', 'missing', 'previous']
+  const cached = ids.map(id => ({ id, name: id }))
+  cached.find(m => m.id === 'previous').reasoningEfforts = { high: 'high' }
+  const catalog = ids.map(slug => ({
+    slug,
+    supported_reasoning_levels: ['low', 'high', 'xhigh', 'max', 'ultra'].map(effort => ({ effort })),
+  }))
+  catalog.find(m => m.slug === 'off-supported').supported_reasoning_levels.push({ effort: 'none' })
+  catalog.find(m => m.slug === 'previous').supported_reasoning_levels = [{ effort: 'low' }]
+  delete catalog.find(m => m.slug === 'missing').supported_reasoning_levels
+
+  let attempts = 0
+  const plugin = await startPlugin({
+    session: seedSession(),
+    bindFlag: seedFlag({ models: cached }),
+    fetch: async function (url) {
+      assert.equal(String(url), 'https://api.openai.com/v1/models')
+      attempts++
+      if (attempts === 1) throw networkError('ENOTFOUND')
+      return Response.json({ models: catalog })
+    },
+  })
+  try {
+    await pollUntil(async () => (await plugin.status()).ok)
+    const provider = () => plugin.sections['llm-pi-ai'].providers['chatgpt-siwc']
+    const model = id => provider().models.find(m => m.id === id)
+    assert.deepEqual(provider().models.map(m => m.id), ids, 'failed upgrade retains the usable list')
+    assert.equal(JSON.parse(readFileSync(process.env.DSH_CHATGPT_BIND_FILE)).modelCatalogVersion, undefined)
+    model('disabled').reasoningEfforts = false
+    Object.assign(model('override'), { name: 'My model', input: ['text', 'image'], reasoningEfforts: { off: null, high: 'high' } })
+    model('off-supported').reasoningEfforts = { off: null, high: 'high' }
+    model('custom-off').reasoningEfforts = { off: 'ultra', high: 'high' }
+    model('missing').reasoningEfforts = { off: null, medium: 'medium' }
+    model('previous').reasoningEfforts = { high: 'high' }
+
+    await plugin.intervalCallbacks[0]()
+    assert.deepEqual(model('discovered').reasoningEfforts, { low: 'low', high: 'high', xhigh: 'xhigh', max: 'max' })
+    assert.equal(model('disabled').reasoningEfforts, false)
+    assert.deepEqual(model('override'), { id: 'override', name: 'My model', input: ['text', 'image'], reasoningEfforts: { high: 'high' } })
+    assert.deepEqual(model('off-supported').reasoningEfforts, { off: null, high: 'high' })
+    assert.deepEqual(model('custom-off').reasoningEfforts, { off: 'ultra', high: 'high' })
+    assert.deepEqual(model('missing').reasoningEfforts, { off: null, medium: 'medium' })
+    assert.deepEqual(model('previous').reasoningEfforts, { low: 'low' }, 'replace the previously generated map')
+    const saved = JSON.parse(readFileSync(process.env.DSH_CHATGPT_BIND_FILE))
+    assert.equal(saved.modelCatalogVersion, 2)
+    assert.ok(saved.models.find(m => m.id === 'discovered').supportedWireEfforts.includes('ultra'))
+    await plugin.intervalCallbacks[0]()
+    assert.equal(attempts, 2, 'successfully upgraded cache is reused')
+    console.log('per-model reasoning catalog and legacy binding upgrade: PASS')
+  } finally { await plugin.cleanup() }
+}
+
 // A3：续期遇网络失败 → 仍有效的旧令牌要注回去，错误照样报告
 // =====================================================================================
 {

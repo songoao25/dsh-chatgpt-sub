@@ -6,6 +6,7 @@ import { homedir } from 'node:os'
 import { dirname, join, sep } from 'node:path'
 import { createHash, randomBytes, randomUUID } from 'node:crypto'
 import { createServer } from 'node:http'
+import { isDeepStrictEqual } from 'node:util'
 import { LOCALES } from './locales.js'
 import { classifyRestart, createSelfUpdater } from './self-update.js'
 import { PACKAGE_DIR, UPDATE_REGISTRY_URL, compareSemver, packageVersion } from './version.js'
@@ -159,6 +160,8 @@ const OLD_PROVIDER_ID = 'openai-codex'
 const OAUTH_CALLBACK_TIMEOUT_MS = Number(process.env.DSH_CHATGPT_OAUTH_TIMEOUT_MS) > 0
   ? Number(process.env.DSH_CHATGPT_OAUTH_TIMEOUT_MS)
   : 5 * 60 * 1000
+// Older binding files cached only model ids and names.
+const MODEL_CATALOG_VERSION = 2
 const SYNC_INTERVAL_MS = 10 * 60 * 1000
 const REFRESH_AHEAD_MS = 10 * 60 * 1000
 const DEFAULT_CONTEXT_WINDOW = 128000
@@ -207,6 +210,7 @@ function readBindFlag() {
       hostId: typeof data.hostId === 'string' && data.hostId.length > 0 ? data.hostId : null,
       email: typeof data.email === 'string' && data.email.length > 0 ? data.email : null,
       plan: typeof data.plan === 'string' && data.plan.length > 0 ? data.plan : null,
+      modelCatalogVersion: data.modelCatalogVersion,
       models: Array.isArray(data.models) ? data.models.filter(function (m) { return m && typeof m.id === 'string' }) : [],
     }
   } catch (err) {
@@ -459,13 +463,39 @@ export default {
       }
     } catch (err) {}
 
-    function routeValue(baseUrl, models) {
+    function routeModel(model, configured, previous) {
+      const entry = { ...configured, id: model.id }
+      if (entry.name === undefined || entry.name === previous?.name) entry.name = model.name
+      if (!Array.isArray(model.supportedWireEfforts)) return entry
+
+      const configuredEfforts = configured?.reasoningEfforts
+      if (configuredEfforts === undefined || isDeepStrictEqual(configuredEfforts, previous?.reasoningEfforts)) {
+        entry.reasoningEfforts = model.reasoningEfforts
+      } else if (configuredEfforts && Object.hasOwn(configuredEfforts, 'off') && model.supportedWireEfforts.length) {
+        // In openai-responses, DSH off:null sends "none". An absent off key
+        // leaves the effort out of the default request and lets the model choose.
+        const wire = configuredEfforts.off ?? 'none'
+        if (!model.supportedWireEfforts.includes(wire)) {
+          const efforts = { ...configuredEfforts }
+          if (model.reasoningEfforts?.off !== undefined) efforts.off = model.reasoningEfforts.off
+          else delete efforts.off
+          entry.reasoningEfforts = Object.keys(efforts).length ? efforts : model.reasoningEfforts
+        }
+      }
+      return entry
+    }
+
+    function routeValue(baseUrl, models, existingModels, previousModels) {
       return {
         displayName: PROVIDER_DISPLAY,
         api: 'openai-responses',
         baseURL: baseUrl,
         apiKeyEnv: TOKEN_REF,
-        models: models.map(function (model) { return { id: model.id, name: model.name } }),
+        models: models.map(function (model) {
+          const configured = existingModels.find(entry => entry.id === model.id)
+          const previous = previousModels.find(entry => entry.id === model.id)
+          return routeModel(model, configured, previous)
+        }),
         defaultContextWindow: DEFAULT_CONTEXT_WINDOW,
         defaultMaxTokens: DEFAULT_MAX_TOKENS,
         defaultInput: ['text'],
@@ -486,7 +516,7 @@ export default {
         if (existing && existing.apiKeyEnv !== TOKEN_REF) {
           return { ok: false, owned: false, code: 'route.occupied', message: MSG_ROUTE_CONFLICT }
         }
-        const value = routeValue(proxy.baseUrl, models)
+        const value = routeValue(proxy.baseUrl, models, existing?.models || [], flag.models || [])
         if (!existing || JSON.stringify(existing) !== JSON.stringify(value)) {
           await service.mutate('llm-pi-ai', [{ op: 'set', path: ['providers', PROVIDER_ID], value: value }])
         }
@@ -733,16 +763,19 @@ export default {
 
       if (modelsCache.length === 0) modelsCache = Array.isArray(flag.models) ? flag.models : []
       let modelsFetchFailure = null
-      if (modelsCache.length === 0) {
+      let fetchedModels = null
+      if (modelsCache.length === 0 || flag.modelCatalogVersion !== MODEL_CATALOG_VERSION) {
         const fetched = await fetchModels(active.accessToken)
         if (fetched.models) {
-          modelsCache = fetched.models
-          try { writeBindFlag(Object.assign({}, flag, { models: fetched.models })) } catch (err) {}
+          const current = readBindFlag()
+          if (!current.bound || current.boundAt !== flag.boundAt) return
+          fetchedModels = fetched.models
         } else {
           modelsFetchFailure = fetched.failure
         }
       }
-      if (modelsCache.length === 0) {
+      const models = fetchedModels || modelsCache
+      if (models.length === 0) {
         // 没读到模型就不能算同步成功：以前这里拿空数组照样写路由并置 ok，
         // 界面显示「已连接」，实际没有任何模型可用，用户无从知道卡在哪。
         // 按失败原因报对应的 models.* 错误码，这一轮不写路由，等下轮重试。
@@ -760,7 +793,7 @@ export default {
         return
       }
 
-      const route = await ensureRoute(flag, modelsCache)
+      const route = await ensureRoute(flag, models)
       if (!route.ok) {
         state.ok = false
         state.lastSyncAt = now
@@ -770,6 +803,12 @@ export default {
         return
       }
 
+      if (fetchedModels) {
+        const current = readBindFlag()
+        if (!current.bound || current.boundAt !== flag.boundAt) return
+        modelsCache = fetchedModels
+        try { writeBindFlag({ ...current, models: fetchedModels, modelCatalogVersion: MODEL_CATALOG_VERSION }) } catch (err) {}
+      }
       state.ok = true
       state.lastSyncAt = now
       state.expiresAt = active.planExpiresAt
@@ -996,9 +1035,8 @@ export default {
           }
           return
         }
-        modelsCache = models
-
-        const routeResult = await ensureRoute({ routeOwned: true }, models)
+        const previousFlag = readBindFlag()
+        const routeResult = await ensureRoute(previousFlag, models)
         if (!routeResult.ok) {
           await abandonNewSession()
           oauthLastError = { kind: 'route', code: routeResult.code || 'route.unknown', message: routeResult.message }
@@ -1033,11 +1071,13 @@ export default {
           email: session.email,
           plan: session.plan,
           models: models,
+          modelCatalogVersion: fetched.models ? MODEL_CATALOG_VERSION : previousFlag.modelCatalogVersion,
           routeOwned: true,
           defaultModelManaged: Boolean(defaultModel.previous),
           previousDefaultModel: defaultModel.previous,
           credentialManaged: true,
         })
+        modelsCache = models
         state.ok = true
         state.lastSyncAt = Date.now()
         state.expiresAt = session.planExpiresAt

@@ -158,7 +158,7 @@ globalThis.fetch = async function (url, options) {
   }
   if (target === 'https://api.openai.com/v1/models') {
     return new Response(JSON.stringify({ models: [
-      { slug: 'gpt-6.1-sol', display_name: 'GPT-6.1 Sol', visibility: 'list' },
+      { slug: 'gpt-6.1-sol', display_name: 'GPT-6.1 Sol', visibility: 'list', supported_reasoning_levels: [{ effort: 'high' }] },
       { slug: 'gpt-5.6-sol', display_name: 'GPT-5.6 Sol', visibility: 'list' },
     ] }), { status: 200, headers: { 'content-type': 'application/json' } })
   }
@@ -229,6 +229,8 @@ try {
   assert.equal(routeConfig.apiKeyEnv, 'CHATGPT_SIWC_TOKEN')
   assert.ok(routeConfig.baseURL.startsWith('http://127.0.0.1:'))
   assert.deepEqual(routeConfig.models.map(function (m) { return m.id }), ['gpt-6.1-sol', 'gpt-5.6-sol'])
+  assert.deepEqual(routeConfig.models[0].reasoningEfforts, { high: 'high' })
+  assert.equal(routeConfig.models[1].reasoningEfforts, undefined)
   assert.ok(records.get('chatgpt-sub/session'), 'session record written')
   assert.equal(tokenCalls, 1)
   assert.ok(nonceSeen)
