@@ -2,6 +2,13 @@
 
 本项目的版本记录遵循 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/) 与 [语义化版本](https://semver.org/lang/zh-CN/)。
 
+## [0.11.3](https://github.com/songoao25/dsh-chatgpt-sub/compare/v0.11.2...v0.11.3) (2026-11-30)
+
+
+### Bug Fixes
+
+* sync supported reasoning efforts from the subscription model catalog ([#92](https://github.com/songoao25/dsh-chatgpt-sub/issues/92)) ([560bcfe](https://github.com/songoao25/dsh-chatgpt-sub/commit/560bcfeb097691f03712b4cf15863dcf22da28d4))
+
 ## [0.11.2](https://github.com/songoao25/dsh-chatgpt-sub/compare/v0.11.1...v0.11.2) (2026-11-30)
 
 
