@@ -2,6 +2,13 @@
 
 本项目的版本记录遵循 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/) 与 [语义化版本](https://semver.org/lang/zh-CN/)。
 
+## [0.11.2](https://github.com/songoao25/dsh-chatgpt-sub/compare/v0.11.1...v0.11.2) (2026-11-30)
+
+
+### Bug Fixes
+
+* preserve encrypted reasoning items during stateless replay ([#90](https://github.com/songoao25/dsh-chatgpt-sub/issues/90)) ([4bf6df5](https://github.com/songoao25/dsh-chatgpt-sub/commit/4bf6df5c79af499d9f10b43132303045ba88d3b5))
+
 ## [0.11.1](https://github.com/songoao25/dsh-chatgpt-sub/compare/v0.11.0...v0.11.1) (2026-11-24)
 
 
