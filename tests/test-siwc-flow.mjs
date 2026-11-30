@@ -10,6 +10,14 @@ import { normalizeResponsesBody, parseModelList, buildAuthorizeUrl, parseCallbac
 
 // ---------- 纯函数 ----------
 {
+  const tools = [
+    { type: 'function', name: 'Read', description: 'read', strict: false, parameters: {
+      type: 'object', properties: { path: { type: 'string' }, offset: { type: 'integer' } }, required: ['path'],
+    } },
+    { type: 'function', name: 'Confirm', description: 'confirm', strict: true, parameters: {
+      type: 'object', properties: { answer: { type: 'boolean' } }, required: ['answer'], additionalProperties: false,
+    } },
+  ]
   const body = normalizeResponsesBody({
     model: 'gpt-6.1-sol',
     input: [
@@ -17,7 +25,7 @@ import { normalizeResponsesBody, parseModelList, buildAuthorizeUrl, parseCallbac
       { role: 'user', content: [{ type: 'input_text', text: 'hi' }] },
       { type: 'reasoning', id: 'rs_1', summary: [] },
     ],
-    tools: [{ type: 'function', name: 'Read', description: 'read', parameters: { type: 'object' } }],
+    tools: structuredClone(tools),
     tool_choice: { type: 'function', name: 'Read' },
     temperature: 0.2,
     max_output_tokens: 1024,
@@ -39,7 +47,7 @@ import { normalizeResponsesBody, parseModelList, buildAuthorizeUrl, parseCallbac
   assert.equal(body.tools.length, 1)
   assert.equal(body.tools[0].type, 'namespace')
   assert.equal(body.tools[0].name, 'dsh')
-  assert.equal(body.tools[0].tools[0].name, 'Read')
+  assert.deepEqual(body.tools[0].tools, tools, 'SIWC namespacing preserves per-tool strict flags and optional parameters')
   assert.equal(body.tool_choice, 'auto')
   console.log('normalizeResponsesBody: PASS')
 }
@@ -93,11 +101,12 @@ function makeIdToken(claims) {
 
 const temporary = mkdtempSync(join(tmpdir(), 'dsh-siwc-'))
 const originalFetch = globalThis.fetch
-const envNames = ['DSH_CHATGPT_DATA_DIR', 'DSH_CHATGPT_SELF_UPDATE', 'DSH_CHATGPT_BIND_FILE', 'DSH_CHATGPT_OAUTH_TIMEOUT_MS']
+const envNames = ['DSH_CHATGPT_DATA_DIR', 'DSH_CHATGPT_SELF_UPDATE', 'DSH_CHATGPT_BIND_FILE', 'DSH_CHATGPT_OAUTH_TIMEOUT_MS', 'DSH_CHATGPT_CODEX_QUOTA_KEEP']
 const oldEnvironment = Object.fromEntries(envNames.map(function (name) { return [name, process.env[name]] }))
 
 process.env.DSH_CHATGPT_DATA_DIR = temporary
 process.env.DSH_CHATGPT_SELF_UPDATE = 'off'
+process.env.DSH_CHATGPT_CODEX_QUOTA_KEEP = 'off'
 process.env.DSH_CHATGPT_BIND_FILE = join(temporary, 'bind.json')
 process.env.DSH_CHATGPT_OAUTH_TIMEOUT_MS = '5000'
 
@@ -167,6 +176,7 @@ globalThis.fetch = async function (url, options) {
 
 let pendingNonce = null
 let route = null
+let syncRoute
 const plugin = (await import('../lib/index.js?siwcflow=1')).default
 plugin.apply({
   shell: { run: async function () { return { exitCode: 0 } } },
@@ -179,7 +189,7 @@ plugin.apply({
     }
     return undefined
   },
-  interval() {},
+  interval(fn) { syncRoute = fn },
   effect(fn) { return fn() },
   inject(_names, fn) {
     fn({
@@ -227,6 +237,7 @@ try {
   assert.ok(routeConfig, 'route written')
   assert.equal(routeConfig.api, 'openai-responses')
   assert.equal(routeConfig.apiKeyEnv, 'CHATGPT_SIWC_TOKEN')
+  assert.deepEqual(routeConfig.compat, { supportsStrictMode: true }, 'enable explicit strict flags on the subscription route')
   assert.ok(routeConfig.baseURL.startsWith('http://127.0.0.1:'))
   assert.deepEqual(routeConfig.models.map(function (m) { return m.id }), ['gpt-6.1-sol', 'gpt-5.6-sol'])
   assert.ok(records.get('chatgpt-sub/session'), 'session record written')
@@ -234,6 +245,11 @@ try {
   assert.ok(nonceSeen)
   assert.ok(existsSync(process.env.DSH_CHATGPT_BIND_FILE))
   console.log('SIWC OAuth loopback + route + session: PASS')
+
+  const customCompat = { supportsStrictMode: false, supportsDeveloperRole: false }
+  routeConfig.compat = { ...customCompat }
+  await syncRoute()
+  assert.deepEqual(sections['llm-pi-ai'].providers['chatgpt-siwc'].compat, customCompat, 'route sync honors user compatibility settings')
 
   const unbound = await (await originalFetch(base + 'unbindCodex', { method: 'POST', headers: { 'content-type': 'application/json' }, body: '{}' })).json()
   assert.equal(unbound.ok, true)
