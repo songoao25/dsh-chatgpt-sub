@@ -2,6 +2,13 @@
 
 本项目的版本记录遵循 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/) 与 [语义化版本](https://semver.org/lang/zh-CN/)。
 
+## [0.11.4](https://github.com/songoao25/dsh-chatgpt-sub/compare/v0.11.3...v0.11.4) (2026-11-30)
+
+
+### Bug Fixes
+
+* declare strict-mode support on the subscription route ([#94](https://github.com/songoao25/dsh-chatgpt-sub/issues/94)) ([b54a49f](https://github.com/songoao25/dsh-chatgpt-sub/commit/b54a49f565810ee9f28976c67ffecaf0484f80a8))
+
 ## [0.11.3](https://github.com/songoao25/dsh-chatgpt-sub/compare/v0.11.2...v0.11.3) (2026-11-30)
 
 
