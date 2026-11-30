@@ -12,7 +12,7 @@
 import assert from 'node:assert/strict'
 import { createServer } from 'node:http'
 import { generateKeyPairSync, sign } from 'node:crypto'
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { parseModelList } from '../src/siwc.js'
@@ -69,6 +69,31 @@ async function pollUntil(fn, timeoutMs) {
     'EPROTO 不带 SSL 标记时不许无脑归 tls',
   )
   console.log('A7 network classification additions: PASS')
+}
+
+// =====================================================================================
+// 推理档位：parseModelList 从 supported_reasoning_levels 建档位表
+// =====================================================================================
+{
+  const withLevels = parseModelList({ models: [
+    { slug: 'a', display_name: 'A', supported_reasoning_levels: [{ effort: 'low' }, { effort: 'high' }, { effort: 'high' }, { effort: 'none' }] },
+    { slug: 'b', display_name: 'B', supported_reasoning_levels: [{ effort: 'off' }, { effort: 'low' }] },
+    { slug: 'c', display_name: 'C', supported_reasoning_levels: [{ effort: 'ultra' }] },
+    { slug: 'd', display_name: 'D', supported_reasoning_levels: [{ effort: 'none' }] },
+    { slug: 'e', display_name: 'E' },
+    { slug: 'f', display_name: 'F', supported_reasoning_levels: ['low', { effort: '' }, null] },
+  ] })
+  assert.deepEqual(withLevels[0].supportedWireEfforts, ['low', 'high', 'none'])
+  assert.deepEqual(withLevels[0].reasoningEfforts, { low: 'low', high: 'high', off: 'none' })
+  assert.deepEqual(withLevels[1].reasoningEfforts, { off: 'off', low: 'low' })
+  assert.deepEqual(withLevels[2].supportedWireEfforts, ['ultra'], '目录里更新的档位先存下来，不丢')
+  assert.equal(withLevels[2].reasoningEfforts, false, 'DSH 还不认的档位不许硬写进档位表')
+  assert.equal(withLevels[3].reasoningEfforts, false, '只有关档的模型不提供档位选择')
+  assert.equal(withLevels[4].supportedWireEfforts, undefined, '没给能力字段的模型沿用旧配置')
+  assert.equal(withLevels[4].reasoningEfforts, undefined)
+  assert.deepEqual(withLevels[5].supportedWireEfforts, [], '非法条目过滤后剩空表，不许崩')
+  assert.equal(withLevels[5].reasoningEfforts, false)
+  console.log('parseModelList reasoning levels: PASS')
 }
 
 // =====================================================================================
@@ -275,6 +300,91 @@ function seedFlag(overrides) {
   } finally {
     await plugin.cleanup()
   }
+}
+
+// =====================================================================================
+// 旧绑定只存了 id 和名字：下轮同步拉目录补档位，手工改过的配置不许被覆盖。
+// =====================================================================================
+{
+  const ids = ['discovered', 'disabled', 'override', 'off-supported', 'custom-off', 'missing', 'previous', 'unknown-only']
+  const cached = ids.map(id => ({ id, name: id }))
+  cached.find(m => m.id === 'previous').reasoningEfforts = { high: 'high' }
+  const catalog = ids.map(slug => ({
+    slug,
+    supported_reasoning_levels: ['low', 'high', 'xhigh', 'max', 'ultra'].map(effort => ({ effort })),
+  }))
+  catalog.find(m => m.slug === 'off-supported').supported_reasoning_levels.push({ effort: 'none' })
+  catalog.find(m => m.slug === 'previous').supported_reasoning_levels = [{ effort: 'low' }]
+  catalog.find(m => m.slug === 'unknown-only').supported_reasoning_levels = [{ effort: 'ultra' }]
+  delete catalog.find(m => m.slug === 'missing').supported_reasoning_levels
+
+  let attempts = 0
+  const plugin = await startPlugin({
+    session: seedSession(),
+    bindFlag: seedFlag({ models: cached }),
+    fetch: async function (url) {
+      assert.equal(String(url), 'https://api.openai.com/v1/models')
+      attempts++
+      if (attempts === 1) throw networkError('ENOTFOUND')
+      return Response.json({ models: catalog })
+    },
+  })
+  try {
+    await pollUntil(async () => (await plugin.status()).ok)
+    const provider = () => plugin.sections['llm-pi-ai'].providers['chatgpt-siwc']
+    const model = id => provider().models.find(m => m.id === id)
+    assert.deepEqual(provider().models.map(m => m.id), ids, '首轮拉不到目录时沿用旧缓存，模型列表不许变空')
+    assert.equal(JSON.parse(readFileSync(process.env.DSH_CHATGPT_BIND_FILE)).modelCatalogVersion, undefined, '没拉到新目录不许冒充已升级')
+    model('disabled').reasoningEfforts = false
+    Object.assign(model('override'), { name: 'My model', input: ['text', 'image'], reasoningEfforts: { off: null, high: 'high' } })
+    model('off-supported').reasoningEfforts = { off: null, high: 'high' }
+    model('custom-off').reasoningEfforts = { off: 'ultra', high: 'high' }
+    model('missing').reasoningEfforts = { off: null, medium: 'medium' }
+    model('previous').reasoningEfforts = { high: 'high' }
+
+    await plugin.intervalCallbacks[0]()
+    assert.deepEqual(model('discovered').reasoningEfforts, { low: 'low', high: 'high', xhigh: 'xhigh', max: 'max' })
+    assert.equal(model('disabled').reasoningEfforts, false, '用户关掉的档位选择不许被目录重新打开')
+    assert.deepEqual(model('override'), { id: 'override', name: 'My model', input: ['text', 'image'], reasoningEfforts: { high: 'high' } }, '手工改的名字和输入方式保留，只修掉不支持的 off')
+    assert.deepEqual(model('off-supported').reasoningEfforts, { off: null, high: 'high' }, '目录支持 none 时，off:null 原样保留')
+    assert.deepEqual(model('custom-off').reasoningEfforts, { off: 'ultra', high: 'high' }, '用户自己把 off 映到目录支持的档位时不许动')
+    assert.deepEqual(model('missing').reasoningEfforts, { off: null, medium: 'medium' }, '目录没给能力字段的模型沿用现有配置')
+    assert.deepEqual(model('previous').reasoningEfforts, { low: 'low' }, '上轮同步生成的档位表要被新目录替换')
+    assert.equal(model('unknown-only').reasoningEfforts, false, '只有 DSH 不认的档位时不提供档位选择')
+    const saved = JSON.parse(readFileSync(process.env.DSH_CHATGPT_BIND_FILE))
+    assert.equal(saved.modelCatalogVersion, 2)
+    assert.ok(saved.models.find(m => m.id === 'discovered').supportedWireEfforts.includes('ultra'), '原始 wire 档位要存下来，供以后 DSH 支持时用')
+    assert.ok(saved.models.find(m => m.id === 'unknown-only').supportedWireEfforts.includes('ultra'))
+    await plugin.intervalCallbacks[0]()
+    assert.equal(attempts, 2, '升级完的缓存下轮不再重复拉目录')
+    console.log('per-model reasoning catalog and legacy binding upgrade: PASS')
+  } finally { await plugin.cleanup() }
+}
+
+// =====================================================================================
+// 目录一直拉不到：沿用旧缓存、路由照常写、版本号不升级，下轮再试。
+// =====================================================================================
+{
+  let attempts = 0
+  const plugin = await startPlugin({
+    session: seedSession(),
+    bindFlag: seedFlag({ models: [{ id: 'cached-a', name: 'Cached A' }] }),
+    fetch: async function (url) {
+      assert.equal(String(url), 'https://api.openai.com/v1/models')
+      attempts++
+      throw networkError('ENOTFOUND')
+    },
+  })
+  try {
+    const status = await pollUntil(async () => (await plugin.status()).ok ? await plugin.status() : null)
+    assert.equal(status.ok, true, '有旧缓存时目录拉不到不许报断线')
+    assert.deepEqual(plugin.sections['llm-pi-ai'].providers['chatgpt-siwc'].models.map(m => m.id), ['cached-a'])
+    assert.equal(JSON.parse(readFileSync(process.env.DSH_CHATGPT_BIND_FILE)).modelCatalogVersion, undefined)
+    await plugin.intervalCallbacks[0]()
+    assert.equal(attempts, 2, '版本号没升上去，下轮必须再试着拉目录')
+    assert.equal(JSON.parse(readFileSync(process.env.DSH_CHATGPT_BIND_FILE)).modelCatalogVersion, undefined)
+    console.log('model catalog fetch failure keeps cached route: PASS')
+  } finally { await plugin.cleanup() }
 }
 
 // =====================================================================================
