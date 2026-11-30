@@ -388,6 +388,33 @@ function seedFlag(overrides) {
 }
 
 // =====================================================================================
+// 路由必须声明 supportsStrictMode，否则 pi-ai 不发 strict 标志、可选参数
+// 的工具会被上游塞进多余的空字符串；用户自己写的 compat 优先。
+// =====================================================================================
+{
+  const plugin = await startPlugin({
+    session: seedSession(),
+    bindFlag: seedFlag({ models: [{ id: 'model-a', name: 'Model A' }] }),
+    fetch: async function (url) {
+      assert.equal(String(url), 'https://api.openai.com/v1/models')
+      return Response.json({ models: [{ slug: 'model-a', display_name: 'Model A' }] })
+    },
+  })
+  try {
+    await pollUntil(async () => (await plugin.status()).ok)
+    const provider = () => plugin.sections['llm-pi-ai'].providers['chatgpt-siwc']
+    assert.deepEqual(provider().compat, { supportsStrictMode: true }, '没写过 compat 时默认声明支持 strict')
+    provider().compat = { supportsStrictMode: false, supportsDeveloperRole: true }
+    await plugin.intervalCallbacks[0]()
+    assert.deepEqual(provider().compat, { supportsStrictMode: false, supportsDeveloperRole: true }, '用户显式关掉 strict 时不许被默认值盖掉，其他键也要留着')
+    provider().compat = 'broken'
+    await plugin.intervalCallbacks[0]()
+    assert.deepEqual(provider().compat, { supportsStrictMode: true }, 'compat 损坏时修回默认值，不许崩')
+    console.log('route declares strict-mode support by default: PASS')
+  } finally { await plugin.cleanup() }
+}
+
+// =====================================================================================
 // A3：续期遇网络失败 → 仍有效的旧令牌要注回去，错误照样报告
 // =====================================================================================
 {

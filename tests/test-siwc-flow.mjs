@@ -44,6 +44,19 @@ import { normalizeResponsesBody, parseModelList, buildAuthorizeUrl, parseCallbac
   console.log('normalizeResponsesBody: PASS')
 }
 
+// namespace 包装不许动工具本身：strict 标志与可选参数原样保留，
+// 上游才能按 strict 标志决定怎么发可选参数。
+{
+  const tools = [
+    { type: 'function', name: 'read', description: 'read', parameters: { type: 'object', properties: { path: { type: 'string' } } }, strict: false },
+    { type: 'function', name: 'write', description: 'write', parameters: { type: 'object', properties: { content: { type: 'string' } }, required: ['content'] }, strict: true },
+  ]
+  const body = normalizeResponsesBody({ model: 'gpt-6.1-sol', tools: structuredClone(tools) })
+  assert.equal(body.tools.length, 1)
+  assert.deepEqual(body.tools[0].tools, tools, '工具包进 namespace 后 strict 标志与可选参数必须原样保留')
+  console.log('namespace keeps tool strict flags: PASS')
+}
+
 // 无状态续答：两轮工具调用的历史，带密文的推理条目按原顺序完整保留；
 // 只有 id 的引用、密文缺失/空白/非字符串的条目、item_reference 一律丢掉。
 // 密文是唯一判定信号：没带 id、或 status 不是 completed 的条目，只要密文
