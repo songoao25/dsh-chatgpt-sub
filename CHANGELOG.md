@@ -2,6 +2,13 @@
 
 本项目的版本记录遵循 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/) 与 [语义化版本](https://semver.org/lang/zh-CN/)。
 
+## [0.11.5](https://github.com/songoao25/dsh-chatgpt-sub/compare/v0.11.4...v0.11.5) (2026-12-02)
+
+
+### Bug Fixes
+
+* stop self-update from fighting the package manager over the installed version ([#97](https://github.com/songoao25/dsh-chatgpt-sub/issues/97)) ([eeea0f6](https://github.com/songoao25/dsh-chatgpt-sub/commit/eeea0f66ac293bf9ca6a99b093c7e6b571dfbf38))
+
 ## [0.11.4](https://github.com/songoao25/dsh-chatgpt-sub/compare/v0.11.3...v0.11.4) (2026-11-30)
 
 
