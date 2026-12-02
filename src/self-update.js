@@ -4,6 +4,7 @@ import { createHash } from 'node:crypto'
 import { dirname, isAbsolute, join, resolve, sep } from 'node:path'
 import { gunzipSync } from 'node:zlib'
 
+import { describeInstallOwner } from './install-owner.js'
 import { PACKAGE_NAME, UPDATE_REGISTRY_ORIGIN, compareSemver, parseSemver } from './version.js'
 // 下游（测试）从本模块取版本 API：名字不变，转交 version.js（唯一的定义处）。
 export { PACKAGE_NAME, compareSemver, parseSemver }
@@ -362,6 +363,11 @@ export function createSelfUpdater(options) {
   const timeoutMs = Number.isFinite(config.timeoutMs) ? config.timeoutMs : 60000
   const maxBytes = Number.isFinite(config.maxBytes) ? config.maxBytes : 8 * 1024 * 1024
   const autoInstallAllowed = typeof config.autoInstallAllowed === 'function' ? config.autoInstallAllowed : () => true
+  // 谁在管这个包的版本：spec 钉死来源/精确版本时（profile 的 git+ 依赖、精确 pin 等），
+  // 包管理器每次 install 都会把自更新的结果撤销，反复覆盖还会让 import 读到不完整的包目录。
+  const installOwner = config.installOwner && typeof config.installOwner === 'object'
+    ? config.installOwner
+    : describeInstallOwner(packageDir, PACKAGE_NAME)
 
   // holdVersion：用户回滚过的版本。回滚是「新版有问题」时的逃生门，若重启后 8 秒的自动检查又把它
   // 装回来，等于逃生门自己会关上。因此回滚后只暂缓「正好等于该版本」的更新，更高版本照常进行。
@@ -532,6 +538,15 @@ export function createSelfUpdater(options) {
       saveState()
       return Object.assign({}, state, { latest: latest.version, checkedOnly: true })
     }
+    // 版本归属不在自己手上时到此为止：只报告「有新版」，不下载、不替换。
+    // 这里**不能**只看 autoUpdate 开关 —— 关掉开关的人同样会把磁盘钉在旧版上，
+    // 关键差别是「包管理器会不会还原」，那由 profile 的 spec 决定。
+    if (!installOwner.selfUpdateAllowed) {
+      state.lastError = null
+      saveState()
+      appendLog({ event: 'skipped', version: latest.version, reason: 'managed-by-package-manager', owner: installOwner.reason || null })
+      return Object.assign({}, state, { latest: latest.version, skipped: 'managed-by-package-manager' })
+    }
     // 用户回滚过的版本不再装回来（自动与手动都跳过）；更高版本照常。force 是「我就要这个版本」的
     // 显式表达（设置页的「允许更新到 X」按钮），只有它能把暂缓解除。
     if (state.holdVersion && latest.version === state.holdVersion && !force) {
@@ -585,6 +600,13 @@ export function createSelfUpdater(options) {
         runningVersion,
         diskVersion: diskVersion(),
         updated: state.pendingVersion !== null && state.pendingVersion !== runningVersion,
+        // 界面据此解释「为什么自动更新不动」。
+        installOwner: {
+          owner: installOwner.owner,
+          reason: installOwner.reason || null,
+          spec: installOwner.spec || null,
+          selfUpdateAllowed: installOwner.selfUpdateAllowed !== false,
+        },
         // 失败原因额外给出代号：界面据此翻译成人话。历史 state 文件里存的是原始报错，
         // 由 describeUpdateError 现场归一，因此老数据同样能显示成人话。
         lastErrorKind: state.lastError ? describeUpdateError(state.lastError) : null,
