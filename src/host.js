@@ -9,7 +9,8 @@ import { createServer } from 'node:http'
 import { isDeepStrictEqual } from 'node:util'
 import { LOCALES } from './locales.js'
 import { classifyRestart, createSelfUpdater } from './self-update.js'
-import { PACKAGE_DIR, UPDATE_REGISTRY_URL, compareSemver, packageVersion } from './version.js'
+import { describeInstallOwner } from './install-owner.js'
+import { PACKAGE_DIR, PACKAGE_NAME, UPDATE_REGISTRY_URL, compareSemver, packageVersion } from './version.js'
 import {
   API_ORIGIN, APP_NAME_HINT, CALLBACK_PATH, DYNAMIC_CLIENT_ID,
   accountFromIdToken, buildAuthorizeUrl, createPkcePair, exchangeAuthorizationCode,
@@ -335,10 +336,18 @@ export default {
     let updatePageVisited = false
     let selfUpdater = null
     if (SELF_UPDATE_ENABLED) {
+      // 版本归属：profile 的 spec 钉死了来源或精确版本时，自更新只报告不落地（见 install-owner.js）。
+      // DSH_CHATGPT_SELF_UPDATE=force 是「我知道会被还原，但就要现在更新」的显式逃生门。
+      const installOwner = describeInstallOwner(PACKAGE_DIR, PACKAGE_NAME)
+      if (process.env.DSH_CHATGPT_SELF_UPDATE === 'force') {
+        installOwner.selfUpdateAllowed = true
+        installOwner.reason = 'forced'
+      }
       selfUpdater = createSelfUpdater({
         packageDir: PACKAGE_DIR,
         dataDir: UPDATE_DATA_DIR,
         runningVersion: packageVersion(),
+        installOwner: installOwner,
         autoInstallAllowed: function () { return !updatePageVisited },
         log: function (message) { try { console.warn('[dsh-chatgpt-sub] ' + message) } catch (err) {} },
       })
@@ -365,6 +374,7 @@ export default {
       return {
         autoUpdate: false, pendingVersion: null, updatedAt: null, lastError: null, lastCheckAt: null,
         runningVersion: current, diskVersion: current, updated: false, disabled: true, lastErrorKind: null,
+        installOwner: null,
       }
     }
 

@@ -466,6 +466,10 @@ module.exports = {
       if (state) {
         var latest = state.latest;
         var held = state.holdVersion && state.holdVersion === latest;
+        // 版本归属在包管理器手上时（profile 的 spec 钉死了来源/精确版本/tag）：自更新只报告
+        // 不落地，点了「安装」也不会装 —— 卡头直接说明白，并把安装按钮收掉，免得点了没反应。
+        var managed = state.installOwner && state.installOwner.selfUpdateAllowed === false;
+        var managedSpec = managed && state.installOwner.spec ? state.installOwner.spec : '';
         // 方向由 host 判定（见 updateStatePayload）：update = 磁盘已是新版待重启；rollback = 用户点过回滚、
         // 磁盘比运行版本旧；downgrade = 磁盘比运行版本旧，但不是用户回滚的（插件被外部装成了旧版）。
         // 三者都只有重启才生效，但说法必须分开：把外部降级说成「已回滚」既冤枉用户又让人看不懂。
@@ -479,6 +483,7 @@ module.exports = {
         else if (restartKind === 'downgrade') summary = t('ui.updateDowngradePending', { version: shown(state.diskVersion), running: shown(state.runningVersion) });
         else if (state.lastError) summary = t('ui.updateFailed');
         else if (held) summary = t('ui.updateHeld', { version: state.holdVersion });
+        else if (managed && latest) summary = t('ui.updateManagedByPackageManager', { spec: managedSpec });
         else if (state.available && latest) summary = t('ui.updateAvailableNow', { version: latest });
         var facts = [t('ui.versionRunning', { version: shown(state.runningVersion) }), t('ui.versionLatest', { version: shown(latest) })];
         if (state.lastCheckAt) {
@@ -492,12 +497,13 @@ module.exports = {
         if (!state.disabled && state.lastError) badges.push(cgptPill({ key: 'pill-failed', tone: 'danger', children: t('ui.updateFailedBadge') }));
         else if (!state.disabled && state.pendingRestart) badges.push(cgptPill({ key: 'pill-restart', tone: 'neutral', children: t('ui.updateRestartBadge') }));
         var buttons = state.disabled ? null : [cgptButton({ key: 'check', disabled: !!phase, onClick: check, children: t(phase === 'check' ? 'ui.updateChecking' : 'ui.updateCheckNow') })];
-        if (buttons && state.available && latest && !held && !state.pendingRestart) buttons.push(cgptButton({ key: 'install', disabled: !!phase, onClick: function () { confirmInstall(latest, false); }, children: t('ui.updateInstallNow', { version: latest }) }));
+        if (buttons && state.available && latest && !held && !managed && !state.pendingRestart) buttons.push(cgptButton({ key: 'install', disabled: !!phase, onClick: function () { confirmInstall(latest, false); }, children: t('ui.updateInstallNow', { version: latest }) }));
         // 状态行说明 = 页面级事实（更新不动登录信息）+ 版本事实清单；上次动作失败时
         // 错误详情跟在事实后面（原生 failure/reason 形态），不再单独占一行。
         var stateDescNodes = [];
         if (!state.disabled) stateDescNodes.push(h('div', { className: 'cgpt-rowDesc', key: 'intro' }, t('ui.versionAndUpdateDesc')));
         stateDescNodes.push(h('div', { className: 'cgpt-rowDesc', key: 'facts' }, facts.join(' · ')));
+        if (!state.disabled && managed) stateDescNodes.push(h('div', { className: 'cgpt-rowDesc', key: 'managed' }, t('ui.updateManagedByPackageManagerWhy', { spec: managedSpec })));
         if (state.disabled) stateDescNodes.push(h('div', { className: 'cgpt-rowDesc', key: 'why' }, t('ui.updateDisabledWhy')));
         if (!state.disabled && state.lastError) {
           var failureKeys = { 'incomplete-download': 'ui.updateErrorIncompleteDownload', 'integrity-mismatch': 'ui.updateErrorIntegrityMismatch', 'download-failed': 'ui.updateErrorDownloadFailed', 'too-large': 'ui.updateErrorTooLarge', 'payload-mismatch': 'ui.updateErrorPayloadMismatch', 'payload-unsafe': 'ui.updateErrorPayloadUnsafe', 'check-failed': 'ui.updateErrorCheckFailed' };
