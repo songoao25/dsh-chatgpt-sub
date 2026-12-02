@@ -33,7 +33,11 @@ import {
 const root = dirname(dirname(fileURLToPath(import.meta.url)))
 let passed = 0
 let failed = 0
+let skipped = 0
 const failures = []
+// 备份剪枝/回滚相关用例直接构造引擎：显式声明归属为自己，测的是剪枝与回滚机制，
+// 不是 install-owner 的归属策略。
+const SELF_OWNED = { owner: 'self', reason: null, spec: '^1.0.0', selfUpdateAllowed: true, manifest: null, field: null }
 
 function ok(label, fn) {
   try {
@@ -209,6 +213,10 @@ function makeUpdater(fixture, options) {
     packageDir: fixture.packageDir,
     dataDir: fixture.dataDir,
     runningVersion: opts.runningVersion || '1.0.0',
+    // 夹具里的 profile 用的是 github: 钉提交（真实安装形态之一），按 install-owner 的判定
+    // 归属在包管理器手上 —— 引擎会跳过安装。这里显式声明「本次归属为自己」，因为本文件测的
+    // 是引擎机制（下载/校验/替换/备份/回滚），归属策略本身由 tests/test-install-owner.mjs 覆盖。
+    installOwner: opts.installOwner || { owner: 'self', reason: null, spec: '^1.0.0', selfUpdateAllowed: true, manifest: null, field: null },
     autoInstallAllowed: opts.autoInstallAllowed,
     keepBackups: opts.keepBackups,
     now: () => 1758800000000,
@@ -427,7 +435,18 @@ ok('applyPayload：包内中间目录是符号链接时拒绝，绝不沿链接�
     mkdirSync(outside)
     writeFileSync(join(outside, 'index.js'), '// outside must not change\n')
     rmSync(join(fx.packageDir, 'lib'), { recursive: true, force: true })
-    symlinkSync(outside, join(fx.packageDir, 'lib'), 'dir')
+    try {
+      symlinkSync(outside, join(fx.packageDir, 'lib'), 'dir')
+    } catch (error) {
+      // Windows 默认不给普通用户 SeCreateSymbolicLinkPrivilege（开发模式除外）：
+      // 造不出符号链接就等于这条防线在本机无法被检验，明确跳过而不是判失败。
+      if (error && (error.code === 'EPERM' || error.code === 'EACCES')) {
+        skipped += 1
+        console.log('SKIP  applyPayload：包内中间目录是符号链接时拒绝（平台不允许创建符号链接）')
+        return
+      }
+      throw error
+    }
     assert.throws(
       () => applyPayload([{ path: 'lib/index.js', data: Buffer.from('// malicious replacement\n') }], {
         packageDir: fx.packageDir,
@@ -797,6 +816,7 @@ await okAsync('备份只保留最近 keepBackups 份，不无限占用户空间'
     for (const version of ['1.1.0', '1.2.0', '1.3.0']) {
       const payload = makePayload(version)
       const updater = createSelfUpdater({
+        installOwner: SELF_OWNED,
         packageDir: fx.packageDir,
         dataDir: fx.dataDir,
         runningVersion: '1.0.0',
@@ -878,6 +898,7 @@ await okAsync('备份剪枝按语义版本排序：0.9.0 比 0.10.0 旧，不能
     for (const version of ['0.9.0', '0.10.0', '0.11.0']) {
       const payload = makePayload(version)
       const updater = createSelfUpdater({
+        installOwner: SELF_OWNED,
         packageDir: fx.packageDir,
         dataDir: fx.dataDir,
         runningVersion: '0.8.0',
@@ -899,6 +920,7 @@ await okAsync('刚建的备份不许被剪枝删掉：keepBackups=1 时回滚仍
     for (const version of ['0.9.0', '0.10.0']) {
       const payload = makePayload(version)
       const updater = createSelfUpdater({
+        installOwner: SELF_OWNED,
         packageDir: fx.packageDir,
         dataDir: fx.dataDir,
         runningVersion: '0.8.0',
