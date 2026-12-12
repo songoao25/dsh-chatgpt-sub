@@ -220,6 +220,14 @@ await scenario('reauthorization keeps the pre-bind restore point so unbind leave
   assert.deepEqual(f.selection(), initial, 'unbind must restore the selection captured before the first bind')
 })
 
+await scenario('the name typed in the add-account dialog reaches the account card and its provider label', async f => {
+  const work = await f.bind('Work Laptop')
+  const entry = await account(f, work.accountId)
+  // 弹窗里填的名字必须落进索引条目，而不是被授权流程丢掉后退回自动编号。
+  assert.equal(entry.displayName, 'Work Laptop')
+  assert.equal(f.sections['llm-pi-ai'].providers[entry.providerId].displayName, 'ChatGPT · Work Laptop')
+})
+
 await scenario('delete only A with remote revocation failure reported; retired provider identity never reused', async f => {
   const a = await f.bind('A'), b = await f.bind('B'), c = await f.bind('C')
   const oldB = snapshot(f, b.accountId), oldC = snapshot(f, c.accountId)
