@@ -24,7 +24,7 @@ async function withUpstreamError(error, run) {
     const target = typeof input === 'string' ? input : (input && input.url ? input.url : String(input))
     let hostname = ''
     try { hostname = new URL(target).hostname } catch (err) { hostname = '' }
-    if (hostname === 'upstream.test') throw error
+    if (hostname === 'api.openai.com') throw error
     return originalFetch(input, init)
   }
   try {
@@ -48,7 +48,6 @@ async function callProxy(proxy, pathname, token) {
 async function startProxy(options) {
   return startResponsesProxy({
     getAccessToken: function () { return 'test-token' },
-    upstreamOrigin: 'http://upstream.test',
     log: function () {},
     ...options,
   })

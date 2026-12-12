@@ -225,7 +225,8 @@ for (const lang of ['zh', 'en']) {
   assert.ok(loading.includes(LOCALES[lang]['ui.loading']), lang + ': the loading line must be translated')
   assert.ok(!loading.includes(LOCALES[lang]['meta.title']), lang + ': the page must not restate the title the host already renders')
   const connected = app.render({ bound: true, expiresAt: 4102444800000, account: { email: 'a@b.c', plan: 'plus' } })
-  assert.ok(connected.includes(LOCALES[lang]['ui.status']), lang + ': the status row must be translated')
+  // 多账号改版后账号卡片不再有「使用状态」行，状态以徽标文案表达；契约仍是“状态必须被翻译”。
+  assert.ok(connected.includes(LOCALES[lang]['ui.connected']), lang + ': the account status must be translated')
   assert.ok(connected.includes(LOCALES[lang]['ui.unbind']), lang + ': the unbind control must be translated')
   assert.ok(connected.includes('plus'), lang + ': the plan suffix must wrap the plan name')
   const failed = app.render({ bound: true, error: { kind: 'auth', code: 'token.expiring', message: 'HOST FALLBACK' } })

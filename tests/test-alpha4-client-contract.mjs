@@ -93,14 +93,13 @@ assert.match(source, /function cgptPill\(props\)[\s\S]{0,400}function cgptChevro
 assert.match(source, /\.cgpt-language \{[^}]*height: var\(--cgpt-input-height\);[^}]*background: var\(--cgpt-input-bg\);/, 'the fallback select must use the unified 32px input metrics')
 assert.match(source, /--cgpt-input-bg: var\(--dsw-alias-bg-layer-1\);/, 'inputs and selects sit on bg-layer-1 like the native settings form')
 assert.match(source, /cgptSelect\(\{\s*\n\s*id: 'cgpt-language',/, 'the language row must render through cgptSelect')
-// 破坏性确认与结果提示：原生 RiskConfirmation / Toast 优先，window.confirm / alert 只作兜底
+// 破坏性确认：原生 RiskConfirmation 优先；账号解绑的独立勾选确认由 test-account-client 执行验证。
 assert.match(source, /var NativeRiskConfirmation = native\('RiskConfirmation'\)/, 'destructive actions must use the host RiskConfirmation atom')
 assert.match(source, /var NativeToast = native\('Toast'\)/, 'failure notices must use the host Toast atom')
-assert.match(source, /if \(NativeRiskConfirmation\) \{ setUnbindAck\(false\); setUnbindOpen\(true\); return; \}/, 'unbind must ask through the native dialog, with window.confirm only as a fallback')
 assert.match(source, /if \(NativeRiskConfirmation\) \{ setInstallAck\(false\); setPendingInstall\(/, 'install must ask through the native dialog, with window.confirm only as a fallback')
 assert.match(source, /if \(NativeToast\) setToast\(\{ id: Date\.now\(\), text: text \}\);\s*\n\s*else alert\(text\);/, 'failure notices must go through the native Toast, with alert only as a fallback')
 assert.equal((source.match(/alert\(/g) || []).length, 1, 'alert must survive only as the Toast fallback')
-assert.equal((source.match(/(?:^|[^.\w])confirm\(t\('/g) || []).length, 2, 'confirm() must survive only as the two RiskConfirmation fallbacks')
+assert.equal((source.match(/(?:^|[^.\w])confirm\(t\('/g) || []).length, 1, 'window.confirm remains only for the existing update confirmation fallback')
 // 没有用到的样式一律不留；不许内联样式对象
 assert.doesNotMatch(source, /cardStyle|btnPrimary|btnSecondary|btnDanger/, 'the inline card style objects must be gone')
 assert.doesNotMatch(source, /style:\s*\{/, 'no inline style props may remain in the page component')
