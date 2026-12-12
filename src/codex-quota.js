@@ -64,6 +64,7 @@ export function codexNeedsRefresh(expiresAt, nowSeconds) {
 async function refreshCodexTokens(refreshToken, fetchImpl, timeoutMs) {
   const response = await fetchImpl('https://auth.openai.com/oauth/token', {
     method: 'POST',
+    redirect: 'error',
     headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
     body: new URLSearchParams({
       grant_type: 'refresh_token',
@@ -108,7 +109,14 @@ function writeCodexAuth(file, auth, accessToken, refreshToken, nowIso) {
  * @param {string} file
  * @param {{ fetchImpl?: typeof fetch, now?: number, timeoutMs?: number, log?: (msg: string) => void, enabled?: boolean, minIdleMs?: number }} [options]
  */
-export async function keepCodexQuota(file, options) {
+const quotaRefreshes = new Map()
+export function keepCodexQuota(file, options) {
+  if (quotaRefreshes.has(file)) return quotaRefreshes.get(file)
+  const pending = keepCodexQuotaOnce(file, options).finally(() => { if (quotaRefreshes.get(file) === pending) quotaRefreshes.delete(file) })
+  quotaRefreshes.set(file, pending)
+  return pending
+}
+async function keepCodexQuotaOnce(file, options) {
   const opts = options && typeof options === 'object' ? options : {}
   if (opts.enabled === false) return { ok: true, refreshed: false, skipped: 'disabled' }
   const nowMs = typeof opts.now === 'number' ? opts.now : Date.now()
@@ -132,6 +140,8 @@ export async function keepCodexQuota(file, options) {
   if (nowMs - mtimeMs < minIdleMs) return { ok: true, refreshed: false, skipped: 'recently-modified' }
   const refresh = typeof tokens.refresh_token === 'string' ? tokens.refresh_token : ''
   if (!refresh) return { ok: false, reason: 'no-refresh' }
+  let beforeBytes
+  try { beforeBytes = readFileSync(file) } catch { return { ok: false, reason: 'read' } }
   let result = null
   try {
     result = await refreshCodexTokens(refresh, fetchImpl, timeoutMs)
@@ -143,6 +153,7 @@ export async function keepCodexQuota(file, options) {
     return { ok: false, reason: 'http', status: result.status }
   }
   try {
+    if (statSync(file).mtimeMs !== mtimeMs || !readFileSync(file).equals(beforeBytes)) return { ok: true, refreshed: false, skipped: 'concurrently-modified' }
     writeCodexAuth(file, read.auth, result.accessToken, result.refreshToken, new Date(nowMs).toISOString())
   } catch (err) {
     return { ok: false, reason: 'write' }

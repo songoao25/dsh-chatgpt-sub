@@ -19,6 +19,7 @@ dsh-chatgpt-sub
 npm 上的 `dsh-chatgpt-sub` 自 2026-10-13（0.5.1）起公开可装；填包名时 DSH 会去 npm 解析这个名字、用 pnpm 装进 profile 目录。也可以填仓库地址，安装的是仓库根（`lib/` 已入库，所以填地址安装**不跑构建、不会弹「待批准的构建脚本」**）。同一个框也接受：
 
 - 本仓库工作副本的绝对路径 —— 用于开发（会产生 `link:` 安装）。
+- 本地 `.tgz` 包的绝对路径 —— 用于安装离线验收包。若已安装同名、同版本的包，先从插件页移除旧包，再按绝对路径安装并重启；无需先在账号中心解绑，否则会撤销现有会话。
 
 **桌面端客户端只能用这条**：DSH 的 `desktop` profile 由客户端自己管理，命令行 `dsh plugin --profile desktop ...` 会被直接拒绝（`profile "desktop" is managed exclusively by the Electron application`）。
 
@@ -74,12 +75,11 @@ dsh --profile web --dump-config | grep dsh-chatgpt-sub
 ## 绑定 ChatGPT 订阅
 
 1. 打开 DSH **插件** 页 → 进入 **ChatGPT 订阅**。
-2. 点「**绑定 ChatGPT 账号**」→ 浏览器打开 OpenAI 官方授权页。
-3. 用 ChatGPT 账号登录，并允许**使用 ChatGPT 套餐额度**；插件页显示「已连接」即完成。拒绝套餐额度时这次绑定不会保存。
-4. 新建对话，在模型切换器选择提供商 **ChatGPT** 的模型（如 `gpt-5.6-terra`）对话。
+2. 点「**添加 ChatGPT 账号**」→ 浏览器打开 OpenAI 官方授权页。
+3. 用 ChatGPT 账号登录，并允许**使用 ChatGPT 套餐额度**；插件页显示「已连接」即完成。未同意使用套餐额度时，这次绑定不会保存。
+4. 新建对话，在模型选择器中选择 **ChatGPT · 账号名称** 下的模型；迁移的旧账号沿用原 Provider 和模型设置。
 
-> 若浏览器未自动打开，请允许 DSH 弹窗（页面会以 `window.open` 兜底）。
-> 绑定后模型切换器出现 ChatGPT 提供商；对话消耗订阅额度。
+若浏览器未自动打开，请允许 DSH 弹窗（页面会以 `window.open` 兜底）。可以继续添加账号而不中断已有账号。账号达到套餐限额时，插件暂停该账号的请求，不会自动改用其他账号。
 
 ## 更新
 
@@ -119,7 +119,11 @@ cd dsh-chatgpt-sub
 dsh plugin --profile web remove dsh-chatgpt-sub
 ```
 
-卸载会清理：profile 插件条目、`llm-pi-ai.providers.chatgpt-siwc` 路由配置、`CHATGPT_SIWC_TOKEN` 凭据、会话记录。`~/.dsh/dsh-chatgpt-sub/` 里的 host id 与账号注册信息会保留，下次登录更快；删掉它等同于全新安装。重启后模型切换器的 ChatGPT 提供商自动消失。
+卸载移除 profile 插件条目；停止插件时关闭所有本地代理，保留账号索引、凭据记录、Provider 配置和安装标识，重新安装后恢复。卸载前希望清除活动登录时，请在账号管理页逐项解绑。显式解绑仅尝试撤销目标 renewable session，删除对应的凭据引用与自有 Provider；远程撤销失败会明确显示。保留的旧 Provider 在插件停用期间没有可用本地代理。
+
+旧账号沿用 `llm-pi-ai.providers.chatgpt-siwc`、`CHATGPT_SIWC_TOKEN` 与 `chatgpt-sub/session`。新增账号使用独立的 `chatgpt-siwc-N`、`CHATGPT_SIWC_TOKEN_N` 和 `chatgpt-sub/session-N`。账号编号退役后保持唯一，避免旧会话引用另一个账号。设置默认账号或默认模型只作用于新会话的默认选择。
+
+升级自动收养旧版绑定文件、文件 Session 或凭据记录，保留 issued client_id、host_id、原模型设置和 Provider ID，不要求重新登录。迁移采用备份与 journal，损坏或冲突的数据保留并显示错误。不要手动删除登录文件或整个数据目录来处理迁移错误。回退到原单账号代码时只能使用旧账号，其余账号数据保留；再次升级后恢复。原单账号代码运行期间若修改了登录状态，重新升级时可能报告存储冲突，应保留双方原数据后处理。
 
 ## 与联网搜索的关系
 

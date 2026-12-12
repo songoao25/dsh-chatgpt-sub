@@ -69,7 +69,8 @@ function pickResponseHeaders(headers) {
  */
 export function startResponsesProxy(options) {
   const getAccessToken = options.getAccessToken
-  const upstreamOrigin = options.upstreamOrigin || 'https://api.openai.com'
+  const upstreamOrigin = 'https://api.openai.com'
+  if (options.upstreamOrigin && options.upstreamOrigin !== upstreamOrigin) return Promise.reject(new Error('Invalid upstream origin'))
   const log = typeof options.log === 'function' ? options.log : function () {}
 
   return new Promise(function (resolve, reject) {
@@ -110,6 +111,11 @@ export function startResponsesProxy(options) {
         return
       }
 
+      const blockedStatus = typeof options.getBlockedStatus === 'function' ? options.getBlockedStatus() : null
+      if (blockedStatus === 429 || blockedStatus === 503) {
+        sendJson(res, blockedStatus, { error: { type: 'upstream_paused', message: blockedStatus === 429 ? 'This account is paused until an explicit retry' : 'This account is backing off temporarily' } })
+        return
+      }
       let body = null
       if (pathname === '/v1/responses') {
         try {
@@ -138,8 +144,10 @@ export function startResponsesProxy(options) {
           method: pathname === '/v1/responses' ? 'POST' : 'GET',
           headers: headers,
           body: body === null ? undefined : body,
+          redirect: 'error',
           signal: controller.signal,
         })
+        if (typeof options.onUpstreamStatus === 'function') options.onUpstreamStatus(upstream.status)
         res.writeHead(upstream.status, pickResponseHeaders(upstream.headers))
         if (!upstream.body) { res.end(); return }
         const stream = Readable.fromWeb(upstream.body)
@@ -155,7 +163,7 @@ export function startResponsesProxy(options) {
         // 上游失败也分原因：调用方拿得到 reason 才知道是代理没起还是 DNS 不通。
         const failure = classifyNetworkError(err)
         const reason = failure && typeof failure.reason === 'string' ? failure.reason : 'unknown'
-        log('proxy ' + pathname + ' upstream failed (' + reason + '): ' + (err && err.message ? err.message : 'unknown error'))
+        log('proxy ' + pathname + ' upstream failed (' + reason + ')')
         sendJson(res, 502, {
           error: {
             type: 'upstream_error',

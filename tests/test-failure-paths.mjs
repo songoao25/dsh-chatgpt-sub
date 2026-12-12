@@ -102,7 +102,6 @@ async function pollUntil(fn, timeoutMs) {
 {
   const proxy = await startResponsesProxy({
     getAccessToken: function () { return 'tok' },
-    upstreamOrigin: 'http://upstream.test',
     log: function () {},
   })
   try {
