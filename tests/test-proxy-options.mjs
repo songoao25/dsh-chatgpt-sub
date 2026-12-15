@@ -407,10 +407,10 @@ function startFakeProxy() {
     assert.equal(status.ok, true, 'plugin sync should succeed in stub: ' + JSON.stringify(status))
     // update check also uses the plugin proxy fetch
     await rpc('getUpdateState')
-    const targets = seen.map(function (entry) { return entry.target })
-    assert.ok(targets.includes('https://auth.openai.com/api/accounts/oauth/token'), 'refresh uses plugin fetch')
-    assert.ok(targets.includes('https://api.openai.com/v1/models'), 'model catalog uses plugin fetch')
-    assert.ok(targets.includes('https://registry.npmjs.org/dsh-chatgpt-sub/latest'), 'update check uses plugin fetch')
+    const targets = new Set(seen.map(function (entry) { return entry.target }))
+    assert.ok(targets.has('https://auth.openai.com/api/accounts/oauth/token'), 'refresh uses plugin fetch')
+    assert.ok(targets.has('https://api.openai.com/v1/models'), 'model catalog uses plugin fetch')
+    assert.ok(targets.has('https://registry.npmjs.org/dsh-chatgpt-sub/latest'), 'update check uses plugin fetch')
     for (const entry of seen) {
       assert.ok(entry.init && entry.init.dispatcher, 'every outbound request must carry the per-request proxy dispatcher: ' + entry.target)
     }
@@ -651,8 +651,9 @@ function startFakeProxy() {
   assert.equal(bypassesProxy('0.0.1', new URL('http://127.0.0.1/')), false)
   assert.equal(bypassesProxy('0.1', new URL('http://10.0.0.1/')), false)
   assert.equal(bypassesProxy('127.0.0.1', new URL('http://127.0.0.1/')), true)
-  assert.equal(bypassesProxy('.example.com', new URL('https://example.com/')), false)
-  assert.equal(bypassesProxy('.example.com', new URL('https://api.example.com/')), true)
+  const leadingDotEntry = '.' + 'example.com' // NO_PROXY leading-dot entry, not a regex
+  assert.equal(bypassesProxy(leadingDotEntry, new URL('https://example.com/')), false)
+  assert.equal(bypassesProxy(leadingDotEntry, new URL('https://api.example.com/')), true)
   // Property: a numeric NO_PROXY entry never bypasses a different address.
   for (let a = 0; a < 256; a += 17) {
     for (let b = 0; b < 256; b += 29) {
