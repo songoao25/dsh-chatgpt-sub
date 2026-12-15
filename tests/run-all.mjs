@@ -26,6 +26,7 @@ const files = [
   'test-proxy-classification.mjs',
   'test-failure-paths.mjs',
   'test-install-owner.mjs',
+  'test-proxy-options.mjs',
 ]
 
 let allPass = true

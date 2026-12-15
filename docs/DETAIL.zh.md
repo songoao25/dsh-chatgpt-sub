@@ -2,5 +2,6 @@
 - 在插件页完成登录（允许使用 ChatGPT 套餐额度），再到模型选择器里选 ChatGPT 模型
 - 自动维护登录状态，显示账号与有效期，可随时重新绑定或解绑
 - 需要 ChatGPT Plus 或 Pro；模型列表来自登录账号，因此就是该套餐实际可用的模型
+- 插件页可选择直连、走系统代理或指定代理端口，本插件的所有出站请求都走该代理
 
 更新与排障见 [安装文档](https://github.com/SONGOAO25/dsh-chatgpt-sub/blob/main/docs/INSTALL.md)。

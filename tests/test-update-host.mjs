@@ -51,7 +51,7 @@ try {
   assert.equal(initial.data.autoUpdate, true);
   assert.equal(initial.data.restartKind, null, 'disk equals running at boot: nothing to restart');
   assert.ok('restartDirection' in initial.data, 'compat field for pages built before the three-way kind');
-  for (const method of ['checkUpdate', 'enterUpdatePage', 'installUpdate', 'setUpdateAuto', 'rollbackUpdate', 'runUpdateCheck']) assert.equal((await request(method)).status, 405, method + ' requires POST');
+  for (const method of ['checkUpdate', 'enterUpdatePage', 'installUpdate', 'setUpdateAuto', 'rollbackUpdate', 'runUpdateCheck', 'setProxyConfig']) assert.equal((await request(method)).status, 405, method + ' requires POST');
   authorized = false;
   assert.equal((await request('installUpdate', {})).status, 401, 'official authentication boundary applies to updates');
   authorized = true;

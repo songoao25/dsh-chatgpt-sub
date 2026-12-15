@@ -56,5 +56,8 @@
   },
   "peerDependencies": {
     "react": "^18.0.0"
+  },
+  "devDependencies": {
+    "undici": "^7.30.5"
   }
 }
