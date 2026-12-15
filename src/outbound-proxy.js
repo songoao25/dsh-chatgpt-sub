@@ -10,7 +10,7 @@
 // per-request `dispatcher`。这样不会影响 DSH 的其他插件，也不会和全局网络代理插件打架。
 // 设置保存在插件数据目录的 proxy.json；保存后下一次请求立即生效。
 import { execFile } from 'node:child_process'
-import { chmodSync, mkdirSync, readFileSync, realpathSync, renameSync, writeFileSync } from 'node:fs'
+import { chmodSync, mkdirSync, readFileSync, realpathSync, renameSync, rmSync, writeFileSync } from 'node:fs'
 import { createRequire } from 'node:module'
 import { dirname, join } from 'node:path'
 import { pathToFileURL } from 'node:url'
@@ -38,13 +38,16 @@ function normalizeHost(raw) {
   if (host.length === 0 || host.length > 255) return null
   if (/[\s/@?#\\]/.test(host)) return null
   if (host.includes(':')) {
-    // IPv6 字面量（支持 ::ffff:1.2.3.4 这种嵌入 IPv4 的写法）
-    if (!/^[0-9a-fA-F:.]+$/.test(host)) return null
-    if (!/^[0-9a-fA-F:]+$/.test(host) && !/^[0-9a-fA-F:]+(?:\.\d{1,3}){4}$/.test(host)) return null
-    return host
+    // IPv6 字面量（支持 ::ffff:1.2.3.4 这种嵌入 IPv4 的写法）。
+    // 必须真能解析：:::、1:2:3、12345:: 这类存进去只会让每次请求都挂。
+    return ipv6Value(host) === null ? null : host
   }
   if (!/^[A-Za-z0-9._-]+$/.test(host)) return null
   if (host.startsWith('.') || host.includes('..')) return null
+  // 纯数字点分写法按 IPv4 校验，999.999.999.999 不是主机名。
+  if (/^\d+(?:\.\d+)+$/.test(host.replace(/\.$/, ''))) {
+    return ipv4Value(host.replace(/\.$/, '')) === null ? null : host
+  }
   return host
 }
 
@@ -91,7 +94,7 @@ export function validateProxyConfigInput(input, previous) {
     port = null
   }
   if (mode === 'custom') {
-    if (!hasHost || host === null) return { ok: false, error: { code: 'proxy.invalid-host', message: 'Missing proxy host' } }
+    if (host === null) return { ok: false, error: { code: 'proxy.invalid-host', message: 'Missing proxy host' } }
     if (port === null) return { ok: false, error: { code: 'proxy.invalid-port', message: 'Missing proxy port' } }
   }
   return { ok: true, config: { mode: mode, host: host || '127.0.0.1', port: port } }
@@ -111,16 +114,30 @@ function normalizeStoredConfig(raw) {
 
 export function readProxyConfig(file) {
   if (typeof file !== 'string' || file.length === 0) return { ...DEFAULT_PROXY_CONFIG }
-  try { return normalizeStoredConfig(JSON.parse(readFileSync(file, 'utf8'))) } catch (err) { return { ...DEFAULT_PROXY_CONFIG } }
+  let raw
+  try { raw = readFileSync(file, 'utf8') } catch (err) { return { ...DEFAULT_PROXY_CONFIG } }
+  try { return normalizeStoredConfig(JSON.parse(raw)) } catch (err) {
+    // 损坏的设置先隔离留证，再按默认走；下一次保存写干净的新文件，
+    // 不把坏文件悄悄覆盖掉、也不让它每次启动都反复报错。
+    try { renameSync(file, file + '.corrupt-' + Date.now()) } catch (renameErr) {}
+    return { ...DEFAULT_PROXY_CONFIG }
+  }
 }
 
+let tempCounter = 0
 function writeProxyConfig(file, config) {
   mkdirSync(dirname(file), { recursive: true, mode: 0o700 })
   const payload = JSON.stringify({ version: 1, mode: config.mode, host: config.host, port: config.port, updatedAt: new Date().toISOString() }, null, 2) + '\n'
-  const temp = file + '.tmp'
-  writeFileSync(temp, payload, { mode: 0o600 })
-  try { chmodSync(temp, 0o600) } catch (err) {}
-  renameSync(temp, file)
+  // 唯一临时名 + wx 独占创建：不跟随预先放好的同名链接，也不和并发保存互踩。
+  const temp = file + '.tmp-' + process.pid + '-' + (++tempCounter)
+  try {
+    writeFileSync(temp, payload, { mode: 0o600, flag: 'wx' })
+    try { chmodSync(temp, 0o600) } catch (err) {}
+    renameSync(temp, file)
+  } catch (err) {
+    try { rmSync(temp, { force: true }) } catch (cleanupErr) {}
+    throw err
+  }
   try { chmodSync(file, 0o600) } catch (err) {}
 }
 
@@ -286,13 +303,21 @@ export function bypassesProxy(noProxy, url) {
       if (globMatch(host, parts.host)) return true
       continue
     }
+    const subdomainOnly = parts.host.startsWith('.')
     const candidate = parts.host.replace(/^\*?\./, '').replace(/\.$/, '')
     if (candidate === '') continue
-    if (host === candidate || host.endsWith('.' + candidate)) return true
     if (candidate.includes(':')) {
       const wanted = ipv6Value(candidate)
       if (wanted !== null && ipv6Value(host) === wanted) return true
+      continue
     }
+    // IP 或纯数字点分条目只许精确匹配：0.0.1 不该旁路 127.0.0.1。
+    if (/^\d+(?:\.\d+)*$/.test(candidate)) {
+      if (host === candidate) return true
+      continue
+    }
+    if (host === candidate && !subdomainOnly) return true
+    if (host.endsWith('.' + candidate)) return true
   }
   return false
 }
@@ -307,9 +332,16 @@ function withLoopback(noProxy) {
 function isLoopbackHost(hostname) {
   const host = String(hostname).replace(/^\[|\]$/g, '').replace(/\.$/, '').toLowerCase()
   if (host === 'localhost' || host.endsWith('.localhost')) return true
-  if (host === '::1' || host === '::' || host === '0.0.0.0') return true
-  const mapped = host.startsWith('::ffff:') ? host.slice(7) : host
-  return LOOPBACK_IPV4.test(mapped)
+  if (host === '0.0.0.0') return true
+  if (LOOPBACK_IPV4.test(host)) return true
+  if (host.includes(':')) {
+    const value = ipv6Value(host)
+    if (value === null) return false
+    if (value === 0n || value === 1n) return true
+    // ::ffff:127.0.0.0/8（URL 解析后常写成 ::ffff:7f00:1）也是本机。
+    return (value >> 32n) === 0xffffn && ((value >> 24n) & 0xffn) === 127n
+  }
+  return false
 }
 
 // ------------------------------------------------------------------ 系统代理检测
@@ -411,15 +443,18 @@ export function parseMacProxy(text) {
   if (fields.get('ExcludeSimpleHostnames') === '1') bypassEntries.push('<local>')
   const http = enabledAddress('HTTP')
   const https = enabledAddress('HTTPS')
-  const pacUrl = fields.get('ProxyAutoConfigEnable') === '1' ? normalizeProxyUrl(fields.get('ProxyAutoConfigURLString') ?? '') : null
+  const socks = fields.get('SOCKSEnable') === '1'
+  const pacEnabled = fields.get('ProxyAutoConfigEnable') === '1'
+  const pacUrl = pacEnabled ? normalizeProxyUrl(fields.get('ProxyAutoConfigURLString') ?? '') : null
   const autoDetect = fields.get('ProxyAutoDiscoveryEnable') === '1'
   const warnings = []
-  if (pacUrl !== null && http === null && https === null) warnings.push('pac-unsupported')
-  if (autoDetect && http === null && https === null && pacUrl === null) warnings.push('wpad-unsupported')
+  if (socks && http === null && https === null) warnings.push('socks-unsupported')
+  if (pacEnabled && http === null && https === null) warnings.push('pac-unsupported')
+  if (autoDetect && http === null && https === null && !pacEnabled) warnings.push('wpad-unsupported')
   return {
     platform: 'darwin',
     supported: true,
-    enabled: http !== null || https !== null || pacUrl !== null,
+    enabled: http !== null || https !== null || pacEnabled || socks,
     http: http,
     https: https,
     bypass: bypassEntries.join(';'),
@@ -520,12 +555,12 @@ export function buildPolicy(config, detection, env) {
   const detHttps = typeof detected.https === 'string' ? detected.https : null
   const detWarnings = Array.isArray(detected.warnings) ? detected.warnings : []
   if (detected.enabled === true && (detHttp !== null || detHttps !== null)) {
-    const httpProxy = detHttp ?? detHttps
-    const httpsProxy = detHttps ?? detHttp
+    // http=/https= 是按目标 scheme 分开的，只配了一个就只代理那一个，
+    // 不拿 https 的代理去走 http 请求（反之亦然）。
     return {
       kind: 'proxy',
-      httpProxy: httpProxy,
-      httpsProxy: httpsProxy,
+      httpProxy: detHttp,
+      httpsProxy: detHttps,
       noProxy: withLoopback(detected.bypass || ''),
       source: 'system',
       warnings: unique(detWarnings),
@@ -535,8 +570,8 @@ export function buildPolicy(config, detection, env) {
   if (envPolicy.http !== null || envPolicy.https !== null) {
     return {
       kind: 'proxy',
-      httpProxy: envPolicy.http ?? envPolicy.https,
-      httpsProxy: envPolicy.https ?? envPolicy.http,
+      httpProxy: envPolicy.http,
+      httpsProxy: envPolicy.https,
       noProxy: withLoopback(envPolicy.noProxy),
       source: 'environment',
       warnings: unique([...detWarnings, ...envPolicy.warnings]),
@@ -558,9 +593,7 @@ export function routeForUrl(policy, target) {
   if (url.protocol !== 'http:' && url.protocol !== 'https:') return null
   if (!policy || policy.kind !== 'proxy') return { kind: 'direct' }
   if (isLoopbackHost(url.hostname) || bypassesProxy(policy.noProxy, url)) return { kind: 'direct' }
-  const proxy = url.protocol === 'https:'
-    ? (policy.httpsProxy || policy.httpProxy)
-    : (policy.httpProxy || policy.httpsProxy)
+  const proxy = url.protocol === 'https:' ? policy.httpsProxy : policy.httpProxy
   if (!proxy) return { kind: 'direct' }
   return { kind: 'proxy', url: proxy }
 }
@@ -602,6 +635,7 @@ export function createOutboundProxy(options) {
   let policyPromise = null
   let undiciPromise = null
   let disposed = false
+  let generation = 0
   const dispatchers = new Map()
   const dispatcherPromises = new Map()
 
@@ -610,6 +644,7 @@ export function createOutboundProxy(options) {
   }
 
   function closeDispatchers() {
+    generation += 1
     for (const entry of dispatchers.values()) {
       try {
         const result = entry.raw && typeof entry.raw.close === 'function' ? entry.raw.close() : null
@@ -624,7 +659,11 @@ export function createOutboundProxy(options) {
     if (opts.undici) return Promise.resolve(opts.undici)
     if (undiciPromise) return undiciPromise
     undiciPromise = (async function () {
-      try { return await import('undici') } catch (err) {}
+      const usable = function (mod) {
+        return mod && typeof mod.Agent === 'function' && typeof mod.ProxyAgent === 'function' ? mod : null
+      }
+      // 优先宿主自带的 undici（与宿主 fetch 同代），裸 import 只作兜底，
+      // 免得误用别的插件顺手装进 profile 的版本。
       const anchors = []
       if (profileContext && typeof profileContext.installAnchor === 'string') anchors.push(profileContext.installAnchor)
       if (typeof process.argv[1] === 'string' && process.argv[1].length > 0) anchors.push(process.argv[1])
@@ -638,10 +677,11 @@ export function createOutboundProxy(options) {
           try { proxyPath = launcher.resolve('@deepseek-ai/dsh-http-proxy') } catch (err) {}
           const loader = proxyPath !== null ? createRequire(proxyPath) : launcher
           const undiciPath = loader.resolve('undici')
-          return await import(pathToFileURL(undiciPath).href)
+          const mod = usable(await import(pathToFileURL(undiciPath).href))
+          if (mod !== null) return mod
         } catch (err) {}
       }
-      return null
+      try { return usable(await import('undici')) } catch (err) { return null }
     })()
     return undiciPromise
   }
@@ -650,6 +690,7 @@ export function createOutboundProxy(options) {
     const key = route.kind === 'direct' ? 'direct' : 'proxy:' + route.url
     if (dispatchers.has(key)) return Promise.resolve(dispatchers.get(key).wrapped)
     if (dispatcherPromises.has(key)) return dispatcherPromises.get(key)
+    const startedGeneration = generation
     const pending = (async function () {
       const undici = await loadUndici()
       if (!undici) return null
@@ -666,9 +707,16 @@ export function createOutboundProxy(options) {
         try { const closed = raw.close(); if (closed && closed.catch) closed.catch(function () {}) } catch (err) {}
         return null
       }
+      if (generation !== startedGeneration) {
+        // 创建途中切换了设置：这个在途请求按它出发时的路由走完，
+        // 但 dispatcher 不入缓存，免得旧路由连接池在热切换后还被复用。
+        return wrapped
+      }
       dispatchers.set(key, { raw: raw, wrapped: wrapped })
       return wrapped
-    })().finally(function () { dispatcherPromises.delete(key) })
+    })().finally(function () {
+      if (dispatcherPromises.get(key) === pending) dispatcherPromises.delete(key)
+    })
     dispatcherPromises.set(key, pending)
     return pending
   }
@@ -689,7 +737,8 @@ export function createOutboundProxy(options) {
       try { detection = await detect() } catch (err) { detection = { enabled: false, failed: true, warnings: ['detect-failed'] } }
       if (config !== activeConfig) return getPolicy({ refresh: false })
       const policy = buildPolicy(activeConfig, detection, env)
-      policyCache = { policy: policy, detection: detection, at: Date.now() }
+      // 并发 refresh 时只有最新一轮能写缓存，旧检测晚回来不许盖掉新结果。
+      if (policyPromise === pending) policyCache = { policy: policy, detection: detection, at: Date.now() }
       return policy
     })().finally(function () { if (policyPromise === pending) policyPromise = null })
     policyPromise = pending
@@ -723,10 +772,13 @@ export function createOutboundProxy(options) {
         return { ok: false, error: { code: 'proxy.save-failed', message: 'Could not save proxy settings' } }
       }
     }
+    const unchanged = config.mode === validated.config.mode
+      && config.host === validated.config.host
+      && config.port === validated.config.port
     config = validated.config
     policyCache = null
     policyPromise = null
-    closeDispatchers()
+    if (!unchanged) closeDispatchers()
     return getState({ refresh: true })
   }
 

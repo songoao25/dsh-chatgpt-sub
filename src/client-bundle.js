@@ -767,7 +767,20 @@ module.exports = {
         ]),
         loaded ? hList('div', { className: 'cgpt-body' }, [
           hList('div', { className: 'cgpt-rows' }, rows),
-        ]) : null,
+        ]) : (proxyState && proxyState.loadFailed ? hList('div', { className: 'cgpt-body' }, [
+          hList('div', { className: 'cgpt-rows' }, [
+            hList('div', { className: 'cgpt-row', key: 'proxy-retry' }, [
+              hList('div', { className: 'cgpt-rowText' }, [
+                h('div', { className: 'cgpt-rowDesc' }, t('ui.loadFailed')),
+              ]),
+              h('div', { className: 'cgpt-controls' }, cgptButton({
+                key: 'retry',
+                onClick: function () { setProxyState(null); loadProxy(); },
+                children: t('ui.retry'),
+              })),
+            ]),
+          ]),
+        ]) : null),
       ]);
     }
 

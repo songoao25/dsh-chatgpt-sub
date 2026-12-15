@@ -9,7 +9,7 @@
 //      per-request dispatcher (no bare fetch left in host.js).
 import assert from 'node:assert/strict'
 import { createServer } from 'node:http'
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { mkdtempSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -86,15 +86,18 @@ function close(server) {
   }, { HTTPS_PROXY: 'http://127.0.0.1:7890' })
   assert.equal(system.source, 'system')
   assert.equal(system.httpProxy, 'http://10.0.0.1:8080')
-  assert.equal(system.httpsProxy, 'http://10.0.0.1:8080', 'HTTPS falls back to the HTTP system proxy')
-  assert.equal(routeForUrl(system, 'https://api.openai.com/').url, 'http://10.0.0.1:8080')
+  assert.equal(system.httpsProxy, null, 'http-only system proxy must not be borrowed for HTTPS')
+  assert.equal(routeForUrl(system, 'http://example.com/').url, 'http://10.0.0.1:8080')
+  assert.equal(routeForUrl(system, 'https://api.openai.com/').kind, 'direct')
 
   const envPolicy = buildPolicy({ mode: 'system' }, { enabled: false, warnings: [] }, {
     HTTPS_PROXY: 'http://127.0.0.1:7891', NO_PROXY: 'internal.example',
   })
   assert.equal(envPolicy.source, 'environment')
   assert.equal(envPolicy.httpsProxy, 'http://127.0.0.1:7891')
-  assert.equal(envPolicy.httpProxy, 'http://127.0.0.1:7891')
+  assert.equal(envPolicy.httpProxy, null, 'HTTPS_PROXY alone must not proxy plain HTTP')
+  assert.equal(routeForUrl(envPolicy, 'http://example.com/').kind, 'direct')
+  assert.equal(routeForUrl(envPolicy, 'https://api.openai.com/').url, 'http://127.0.0.1:7891')
 
   const socksEnv = buildPolicy({ mode: 'system' }, { enabled: false, warnings: [] }, { HTTPS_PROXY: 'socks5://127.0.0.1:1080' })
   assert.equal(socksEnv.kind, 'direct')
@@ -626,6 +629,110 @@ function startFakeProxy() {
   assert.ok(text().includes('proxy.statusDirect'))
   for (const cleanup of cleanups.reverse()) { try { cleanup() } catch (err) {} }
   console.log('client proxy card interactions: PASS')
+}
+
+// ---------- 9. hardening regressions (maintainer audit of PR #100) ----------
+{
+  // Invalid IPv6 / IPv4 hosts must be rejected at save time, not stored and
+  // then fail every request with a transport error.
+  for (const badHost of [':::', '1:2:3', '12345::', '::ffff:999.1.1.1', '999.999.999.999', '256.1.1.1']) {
+    const result = validateProxyConfigInput({ mode: 'custom', host: badHost, port: 7890 })
+    assert.equal(result.ok, false, 'invalid host rejected: ' + badHost)
+    assert.equal(result.error.code, 'proxy.invalid-host')
+    assert.equal(formatCustomProxyUrl(badHost, 7890), null)
+  }
+  assert.equal(formatCustomProxyUrl('::ffff:127.0.0.1', 7890), 'http://[::ffff:127.0.0.1]:7890')
+  // Custom mode may omit host when a previous valid host is kept.
+  assert.deepEqual(
+    validateProxyConfigInput({ mode: 'custom', port: 7890 }, { mode: 'direct', host: '10.0.0.2', port: null }).config,
+    { mode: 'custom', host: '10.0.0.2', port: 7890 },
+  )
+  // NO_PROXY numeric entries match exactly; leading dot means subdomains only.
+  assert.equal(bypassesProxy('0.0.1', new URL('http://127.0.0.1/')), false)
+  assert.equal(bypassesProxy('0.1', new URL('http://10.0.0.1/')), false)
+  assert.equal(bypassesProxy('127.0.0.1', new URL('http://127.0.0.1/')), true)
+  assert.equal(bypassesProxy('.example.com', new URL('https://example.com/')), false)
+  assert.equal(bypassesProxy('.example.com', new URL('https://api.example.com/')), true)
+  // Property: a numeric NO_PROXY entry never bypasses a different address.
+  for (let a = 0; a < 256; a += 17) {
+    for (let b = 0; b < 256; b += 29) {
+      const entry = '10.0.' + a + '.' + b
+      assert.equal(bypassesProxy(entry, new URL('http://10.0.' + a + '.' + ((b + 1) % 256) + '/')), false, entry)
+      assert.equal(bypassesProxy(entry, new URL('http://10.0.' + a + '.' + b + '/')), true, entry)
+    }
+  }
+  // Loopback in IPv4-mapped IPv6 form stays direct.
+  const custom = buildPolicy({ mode: 'custom', host: '127.0.0.1', port: 7890 }, null, {})
+  assert.equal(routeForUrl(custom, 'http://[::ffff:127.0.0.1]/x').kind, 'direct')
+  assert.equal(routeForUrl(custom, 'http://[::ffff:7f00:1]/x').kind, 'direct')
+  assert.equal(routeForUrl(custom, 'http://[::ffff:8.8.8.8]/x').kind, 'proxy')
+  // macOS SOCKS-only and PAC-without-URL must warn instead of silently direct.
+  const macSocks = parseMacProxy('SOCKSEnable : 1\nSOCKSProxy : 127.0.0.1\nSOCKSPort : 1080\nHTTPEnable : 0\nHTTPSEnable : 0\n')
+  assert.equal(macSocks.enabled, true)
+  assert.ok(macSocks.warnings.includes('socks-unsupported'))
+  const macPacEmpty = parseMacProxy('ProxyAutoConfigEnable : 1\nProxyAutoConfigURLString : \n')
+  assert.ok(macPacEmpty.warnings.includes('pac-unsupported'))
+
+  // Corrupt proxy.json is quarantined, defaults apply, next save is clean + 0600.
+  const temporary = mkdtempSync(join(tmpdir(), 'dsh-proxy-corrupt-'))
+  try {
+    writeFileSync(join(temporary, 'proxy.json'), '{not json')
+    const runtime = createOutboundProxy({ dataDir: temporary, log: function () {} })
+    assert.equal(runtime.getConfig().mode, 'system')
+    assert.ok(readdirSync(temporary).some(function (name) { return name.startsWith('proxy.json.corrupt-') }), 'corrupt config quarantined')
+    const saved = await runtime.setConfig({ mode: 'direct' })
+    assert.equal(saved.ok, true)
+    assert.equal(JSON.parse(readFileSync(join(temporary, 'proxy.json'), 'utf8')).mode, 'direct')
+    if (process.platform !== 'win32') {
+      assert.equal(statSync(join(temporary, 'proxy.json')).mode & 0o777, 0o600)
+    }
+    runtime.dispose()
+  } finally {
+    rmSync(temporary, { recursive: true, force: true })
+  }
+
+  // Hot switch during dispatcher creation: the in-flight request completes on
+  // its original route, and the stale dispatcher is not cached for reuse.
+  const tempRace = mkdtempSync(join(tmpdir(), 'dsh-proxy-race-'))
+  const fakeRace = await startFakeProxy()
+  let releaseUndici
+  const undiciGate = new Promise(function (resolve) { releaseUndici = resolve })
+  const realUndici = await import('undici')
+  let agentCreations = 0
+  const gatedUndici = {
+    Agent: realUndici.Agent,
+    ProxyAgent: class extends realUndici.ProxyAgent {
+      constructor(options) { super(options); agentCreations += 1 }
+    },
+  }
+  const raceRuntime = createOutboundProxy({
+    dataDir: tempRace,
+    log: function () {},
+    undici: gatedUndici,
+    fetch: async function (input, init) {
+      await undiciGate
+      return nativeFetch(input, init)
+    },
+  })
+  try {
+    await raceRuntime.setConfig({ mode: 'custom', host: '127.0.0.1', port: fakeRace.port })
+    const inFlight = raceRuntime.fetch('http://upstream.test/race')
+    await raceRuntime.setConfig({ mode: 'direct' })
+    releaseUndici()
+    const response = await inFlight
+    assert.equal(response.status, 200)
+    assert.equal((await response.json()).via, 'proxy', 'in-flight request keeps its original route')
+    const creationsAfterRace = agentCreations
+    await raceRuntime.setConfig({ mode: 'custom', host: '127.0.0.1', port: fakeRace.port })
+    const again = await raceRuntime.fetch('http://upstream.test/again')
+    assert.equal((await again.json()).via, 'proxy')
+    assert.ok(agentCreations > creationsAfterRace, 'stale dispatcher from before the switch must not be reused')
+  } finally {
+    raceRuntime.dispose()
+    await fakeRace.close()
+    rmSync(tempRace, { recursive: true, force: true })
+  }
+  console.log('proxy hardening regressions: PASS')
 }
 
 console.log('proxy options: ALL PASS')
