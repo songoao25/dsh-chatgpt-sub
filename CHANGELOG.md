@@ -2,6 +2,13 @@
 
 本项目的版本记录遵循 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/) 与 [语义化版本](https://semver.org/lang/zh-CN/)。
 
+## [0.12.0](https://github.com/songoao25/dsh-chatgpt-sub/compare/v0.11.5...v0.12.0) (2026-12-15)
+
+
+### Features
+
+* per-plugin network proxy options ([#101](https://github.com/songoao25/dsh-chatgpt-sub/issues/101)) ([0a718e8](https://github.com/songoao25/dsh-chatgpt-sub/commit/0a718e8b356d1ef627b80cae2503f5e1d18a9ce9))
+
 ## [0.11.5](https://github.com/songoao25/dsh-chatgpt-sub/compare/v0.11.4...v0.11.5) (2026-12-02)
 
 
