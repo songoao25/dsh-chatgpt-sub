@@ -651,7 +651,7 @@ function startFakeProxy() {
   assert.equal(bypassesProxy('0.0.1', new URL('http://127.0.0.1/')), false)
   assert.equal(bypassesProxy('0.1', new URL('http://10.0.0.1/')), false)
   assert.equal(bypassesProxy('127.0.0.1', new URL('http://127.0.0.1/')), true)
-  const leadingDotEntry = '.' + 'example.com' // NO_PROXY leading-dot entry, not a regex
+  const leadingDotEntry = '.' + new URL('https://example.com/').hostname // NO_PROXY leading-dot entry, not a regex
   assert.equal(bypassesProxy(leadingDotEntry, new URL('https://example.com/')), false)
   assert.equal(bypassesProxy(leadingDotEntry, new URL('https://api.example.com/')), true)
   // Property: a numeric NO_PROXY entry never bypasses a different address.
