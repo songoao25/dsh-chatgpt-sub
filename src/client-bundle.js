@@ -24,7 +24,7 @@ module.exports = {
     const PREFIX = '/_dsh/dsh-chatgpt-sub';
     // DSH 0.1.7 desktop host enforces POST for state-changing RPCs, even
     // when the call has no JSON arguments. Keep read-only status polling GET.
-    const MUTATING_RPC = { startCodexOAuth: true, unbindCodex: true, checkUpdate: true, enterUpdatePage: true, installUpdate: true, runUpdateCheck: true, setUpdateAuto: true, rollbackUpdate: true };
+    const MUTATING_RPC = { startCodexOAuth: true, unbindCodex: true, checkUpdate: true, enterUpdatePage: true, installUpdate: true, runUpdateCheck: true, setUpdateAuto: true, rollbackUpdate: true, setProxyConfig: true };
     function rpc(method, args) {
       const url = PREFIX + '/' + method;
       const controller = new AbortController();
@@ -220,6 +220,11 @@ module.exports = {
            的 .input —— 32px / r12 / bg-layer-1；同一页所有下拉/输入框尺寸一致、右缘对齐。 */
         .cgpt-language { max-width: 100%; min-width: 0; height: var(--cgpt-input-height); padding: 0 var(--cgpt-input-pad-inline); font: inherit; font-size: 14px; line-height: 1.5; color: var(--dsw-alias-label-primary); background: var(--cgpt-input-bg); border: 0.5px solid var(--dsw-alias-border-l4); border-radius: var(--cgpt-input-radius); }
         .cgpt-language:focus-visible { outline: none; border-color: var(--dsw-alias-state-business-primary); }
+        .cgpt-input { min-width: 0; height: var(--cgpt-input-height); padding: 0 var(--cgpt-input-pad-inline); font: inherit; font-size: 14px; line-height: 1.5; color: var(--dsw-alias-label-primary); background: var(--cgpt-input-bg); border: 0.5px solid var(--dsw-alias-border-l4); border-radius: var(--cgpt-input-radius); }
+        .cgpt-input:focus-visible { outline: none; border-color: var(--dsw-alias-state-business-primary); }
+        .cgpt-input::placeholder { color: var(--dsw-alias-label-tertiary); }
+        .cgpt-input--host { width: 168px; max-width: 100%; }
+        .cgpt-input--port { width: 96px; }
         /* disclosure 箭头：宿主图标展开态旋转 SVG 本身；两边都取不到时退回 CSS 画的箭头。
            绝不把 undefined 交给 React.createElement。 */
         .cgpt-chevron { display: inline-flex; align-items: center; justify-content: center; width: 14px; height: 14px; flex: none; color: currentColor; pointer-events: none; }
@@ -596,6 +601,176 @@ module.exports = {
     }
 
     // ---------- 插件配置页组件 ----------
+    // ---------- 网络代理卡 ----------
+    function proxyWarningText(code) {
+      var keys = {
+        'pac-unsupported': 'proxy.warn.pac-unsupported',
+        'socks-unsupported': 'proxy.warn.socks-unsupported',
+        'wpad-unsupported': 'proxy.warn.wpad-unsupported',
+        'detect-failed': 'proxy.warn.detect-failed',
+        'env-invalid': 'proxy.warn.env-invalid',
+      };
+      return t(keys[code] || 'proxy.warn.unknown');
+    }
+
+    function ProxyCard() {
+      var proxyStatePair = React.useState(null);
+      var proxyState = proxyStatePair[0], setProxyState = proxyStatePair[1];
+      var formPair = React.useState(null);
+      var form = formPair[0], setForm = formPair[1];
+      var errorPair = React.useState(null);
+      var proxyError = errorPair[0], setProxyError = errorPair[1];
+      var busyPair = React.useState(false);
+      var busy = busyPair[0], setBusy = busyPair[1];
+      var alive = React.useRef(true);
+      function applyServerState(next) {
+        setProxyState(next);
+        if (next && next.config) {
+          setForm({
+            mode: next.config.mode,
+            host: next.config.host || '127.0.0.1',
+            port: next.config.port === null || next.config.port === undefined ? '' : String(next.config.port),
+          });
+        }
+        return next;
+      }
+      function loadProxy() {
+        rpc('getProxyState').then(function (result) {
+          if (alive.current) applyServerState(result);
+        }).catch(function () {
+          if (alive.current) setProxyState({ loadFailed: true });
+        });
+      }
+      React.useEffect(function () {
+        alive.current = true;
+        loadProxy();
+        return function () { alive.current = false; };
+      }, []);
+      function saveProxy(nextForm, optimistic) {
+        if (busy) return;
+        if (optimistic) setForm(nextForm);
+        setProxyError(null);
+        setBusy(true);
+        var payload = { mode: nextForm.mode };
+        if (nextForm.mode === 'custom') {
+          payload.host = String(nextForm.host || '').trim();
+          payload.port = String(nextForm.port || '').trim();
+        }
+        rpc('setProxyConfig', payload).then(function (result) {
+          if (!alive.current) return;
+          if (result && result.ok) {
+            applyServerState(result);
+            setProxyError(null);
+          } else {
+            setProxyError(result && result.error ? result.error : { code: 'proxy.save-failed', message: t('error.proxy.save-failed') });
+          }
+        }).catch(function () {
+          if (alive.current) setProxyError({ code: 'proxy.save-failed', message: t('error.proxy.save-failed') });
+        }).finally(function () {
+          if (alive.current) setBusy(false);
+        });
+      }
+      var cfg = form || { mode: 'system', host: '127.0.0.1', port: '' };
+      var status = proxyState && proxyState.status ? proxyState.status : null;
+      var statusText = null;
+      if (status) {
+        if (status.kind === 'proxy' && status.url) {
+          var statusKey = status.source === 'system' ? 'proxy.statusSystem' : status.source === 'environment' ? 'proxy.statusEnvironment' : 'proxy.statusCustom';
+          statusText = t(statusKey, { url: status.url });
+        } else if (status.kind === 'direct') {
+          statusText = t('proxy.statusDirect');
+        }
+      }
+      var loaded = !!(proxyState && !proxyState.loadFailed);
+      var headDesc = !proxyState
+        ? t('ui.loading')
+        : proxyState.loadFailed
+          ? t('ui.loadFailed')
+          : (busy ? t('proxy.saving') : (statusText || t('proxy.description')));
+      var warnings = status && Array.isArray(status.warnings) ? status.warnings : [];
+      var modeRowText = [
+        h('div', { className: 'cgpt-rowTitle' }, t('proxy.modeTitle')),
+        h('div', { className: 'cgpt-rowDesc', key: 'desc' }, t('proxy.modeDesc')),
+      ];
+      if (warnings.length > 0) {
+        modeRowText.push(h('div', { className: 'cgpt-alert cgpt-alert--error', role: 'alert', key: 'warn' },
+          h('span', { className: 'cgpt-alertText' }, warnings.map(function (code) { return proxyWarningText(code); }).join(' '))));
+      }
+      var rows = [
+        hList('div', { className: 'cgpt-row', key: 'proxy-mode' }, [
+          hList('div', { className: 'cgpt-rowText' }, modeRowText),
+          h('div', { className: 'cgpt-controls' }, cgptMode({
+            id: 'cgpt-proxy-mode',
+            value: cfg.mode,
+            label: t('proxy.modeTitle'),
+            disabled: busy,
+            options: [
+              { value: 'direct', label: t('proxy.modeDirect') },
+              { value: 'system', label: t('proxy.modeSystem') },
+              { value: 'custom', label: t('proxy.modeCustom') },
+            ],
+            onChange: function (value) {
+              var next = { mode: value, host: cfg.host, port: cfg.port };
+              if (value === 'custom') { setForm(next); setProxyError(null); }
+              else saveProxy(next, true);
+            },
+          })),
+        ]),
+      ];
+      if (cfg.mode === 'custom') {
+        rows.push(hList('div', { className: 'cgpt-row', key: 'proxy-custom' }, [
+          hList('div', { className: 'cgpt-rowText' }, [
+            h('div', { className: 'cgpt-rowTitle' }, t('proxy.customTitle')),
+            h('div', { className: 'cgpt-rowDesc' }, t('proxy.customDesc')),
+          ]),
+          hList('div', { className: 'cgpt-controls' }, [
+            h('input', {
+              key: 'host',
+              type: 'text',
+              className: 'cgpt-input cgpt-input--host',
+              value: cfg.host,
+              placeholder: '127.0.0.1',
+              'aria-label': t('proxy.hostLabel'),
+              disabled: busy,
+              onChange: function (event) { setForm({ mode: 'custom', host: event.target.value, port: cfg.port }); },
+            }),
+            h('input', {
+              key: 'port',
+              type: 'text',
+              inputMode: 'numeric',
+              className: 'cgpt-input cgpt-input--port',
+              value: cfg.port,
+              placeholder: '7890',
+              'aria-label': t('proxy.portLabel'),
+              disabled: busy,
+              onChange: function (event) { setForm({ mode: 'custom', host: cfg.host, port: event.target.value }); },
+              onKeyDown: function (event) { if (event.key === 'Enter' && !busy) saveProxy(cfg, false); },
+            }),
+            cgptButton({
+              key: 'save',
+              disabled: busy,
+              onClick: function () { saveProxy(cfg, false); },
+              children: busy ? t('proxy.saving') : t('proxy.save'),
+            }),
+          ]),
+        ]));
+      }
+      if (proxyError) {
+        rows.push(hList('div', { className: 'cgpt-row', key: 'proxy-error' }, [
+          h('div', { className: 'cgpt-alert cgpt-alert--error', role: 'alert' }, h('span', { className: 'cgpt-alertText' }, errorText(proxyError))),
+        ]));
+      }
+      return hList('section', { className: 'cgpt-card', 'aria-labelledby': 'cgpt-proxy-title', key: 'proxy-card' }, [
+        hList('div', { className: 'cgpt-cardHead' }, [
+          h('span', { id: 'cgpt-proxy-title', className: 'cgpt-cardTitle', role: 'heading', 'aria-level': 2 }, t('proxy.title')),
+          h('div', { className: 'cgpt-cardDesc' }, headDesc),
+        ]),
+        loaded ? hList('div', { className: 'cgpt-body' }, [
+          hList('div', { className: 'cgpt-rows' }, rows),
+        ]) : null,
+      ]);
+    }
+
     function SubscriptionPage(props) {
       var _React$useState = React.useState(null),
           status = _React$useState[0],
@@ -838,6 +1013,7 @@ module.exports = {
 
       return hList('div', { className: 'cgpt-page' }, [
         bindingCard,
+        h(ProxyCard, { key: 'proxy-card' }),
         languageCard,
         h(SubscriptionUpdates),
         unbindDialog,

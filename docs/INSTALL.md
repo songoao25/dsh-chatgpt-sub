@@ -146,7 +146,9 @@ dsh plugin --profile web remove dsh-chatgpt-sub
 | 信息栏不显示 5 小时/每周百分比 | 额度窗口需要本机 `~/.codex/auth.json`；跑一次 `codex login` 后重启 DSH。只有官方 SIWC 登录时，信息栏只显示账号/套餐/有效期 |
 | 安装报 `pnpm not found` / 「没有找到 pnpm」 | 安装 pnpm：`npm i -g pnpm` 或 `corepack enable` |
 | 想彻底移除插件影响 | 卸载 + 重启 DSH |
-| 绑定时报「OpenAI 拒绝了本次登录，当前所在地区不在支持范围内」 | 授权接口按地区拒绝了这次请求。在 `~/.dsh/.env` 里设置 `HTTPS_PROXY`（代理需要时一并设置 `HTTP_PROXY` 与 `ALL_PROXY`），然后**完整重启 DSH** 再重新绑定。代理变量在 DSH 启动时读取，只刷新页面不生效 |
+| 绑定时报「OpenAI 拒绝了本次登录，当前所在地区不在支持范围内」 | 授权接口按地区拒绝了这次请求。在插件页的「网络代理」里选择「走系统代理」或「指定代理端口」（填本地 HTTP 代理端口），保存后直接重试；也可以继续用 `~/.dsh/.env` 里的 `HTTPS_PROXY` / `HTTP_PROXY` / `ALL_PROXY`，但需要**完整重启 DSH** |
+| 插件页「网络代理」提示自动代理脚本或 SOCKS 暂不支持 | 本插件只支持 HTTP/HTTPS 代理。请在代理软件里查看本地 HTTP 端口，然后在「网络代理」选择「指定代理端口」并填写主机和端口 |
+| 网络代理选了「走系统代理」但显示直连 | 系统没有开启 HTTP 代理，且没有可用的代理环境变量。请先在系统或代理软件里开启系统代理，或改用「指定代理端口」 |
 | 绑定时报「连接 OpenAI 超时」 | 请求在超时前没有拿到响应。检查本机网络与代理是否可用，重启 DSH 后重试 |
 | 绑定时报「OpenAI 域名解析失败」 | 域名没有解析到地址，通常是 DNS 不可用或被污染。检查 DNS 或代理设置后重试 |
 | 绑定时报「连接被拒绝，通常是本地代理没有启动」 | 目标端口拒绝了连接。配置了代理时先确认代理进程在运行，再重新绑定 |
@@ -163,3 +165,15 @@ dsh plugin --profile web remove dsh-chatgpt-sub
 ## 与其他插件的关系
 
 - **[Bottom Info Bar](https://github.com/SONGOAO25/dsh-bottom-info-bar)**：信息栏插件读取本插件保存的账号注册信息，显示已连接账号、套餐与有效期，并提供 ChatGPT 用量页入口。按应用的每周额度由 ChatGPT 设置管理；两者可独立安装，信息栏的 ChatGPT 区域需要本插件先绑定。
+
+## 网络代理
+
+插件页的「网络代理」卡片提供三种模式，保存后立即生效，不需要重启 DSH：
+
+- **直连**：本插件的出站请求直接连接，不经过系统、环境变量或全局设置的代理。
+- **走系统代理**：Windows 读取 WinINET 的 `ProxyEnable` / `ProxyServer` / `ProxyOverride`，macOS 读取 `scutil --proxy` 的 HTTP/HTTPS 代理与例外列表；系统没有可用的 HTTP 代理时，回退到 `HTTPS_PROXY`、`HTTP_PROXY`、`ALL_PROXY` 及对应的 `NO_PROXY` 环境变量。`localhost`、`127.0.0.1` 等本机地址始终直连。
+- **指定代理端口**：填写一个 HTTP 代理的主机（默认 `127.0.0.1`）和端口（1–65535）。适合本地代理软件提供的 HTTP 端口。
+
+本插件自己的所有出站请求都经过这条设置：账号授权与令牌刷新/撤销、ID token 验签的 JWKS 拉取、模型列表、更新检查与安装包下载、Codex 额度续期，以及本地规范化代理发往 OpenAI 的上游请求。设置保存在插件数据目录（默认 `~/.dsh/dsh-chatgpt-sub/`，可用 `DSH_CHATGPT_DATA_DIR` 覆盖）的 `proxy.json`。此选项只接管本插件的请求，不改动 DSH 其他插件或子进程的代理设置。
+
+暂不支持自动代理脚本（PAC）、自动发现（WPAD）和 SOCKS 系统代理；检测到这些设置时界面会给出提示，此时请改用「指定代理端口」并填写本地代理的 HTTP 端口。
