@@ -83,6 +83,16 @@ https://github.com/SONGOAO25/dsh-chatgpt-sub
 - 贡献指南：[CONTRIBUTING.md](CONTRIBUTING.md)
 - 安全问题：[SECURITY.md](SECURITY.md)
 
+## 致谢
+
+感谢每一位提交代码、反馈问题的朋友。
+
+<a href="https://github.com/zeki520"><img src="https://github.com/zeki520.png?size=80" width="40" alt="zeki520" title="zeki520"></a> <a href="https://github.com/tosljy"><img src="https://github.com/tosljy.png?size=80" width="40" alt="tosljy" title="tosljy"></a> <a href="https://github.com/lll114514lll1919810lll"><img src="https://github.com/lll114514lll1919810lll.png?size=80" width="40" alt="lll114514lll1919810lll" title="lll114514lll1919810lll"></a> <a href="https://github.com/ObnubiladO"><img src="https://github.com/ObnubiladO.png?size=80" width="40" alt="ObnubiladO" title="ObnubiladO"></a> <a href="https://github.com/Myblueroom"><img src="https://github.com/Myblueroom.png?size=80" width="40" alt="Myblueroom" title="Myblueroom"></a> <a href="https://github.com/zurdonman"><img src="https://github.com/zurdonman.png?size=80" width="40" alt="zurdonman" title="zurdonman"></a>
+
+**代码** [@zeki520](https://github.com/zeki520) [@tosljy](https://github.com/tosljy) [@lll114514lll1919810lll](https://github.com/lll114514lll1919810lll) [@ObnubiladO](https://github.com/ObnubiladO)
+
+**反馈** [@Myblueroom](https://github.com/Myblueroom) [@zurdonman](https://github.com/zurdonman)
+
 ## 许可证
 
 [MIT](LICENSE) © 2026 SONGOAO25
