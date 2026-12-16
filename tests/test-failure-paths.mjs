@@ -106,6 +106,11 @@ async function pollUntil(fn, timeoutMs) {
     { slug: 'empty', input_modalities: [] },
     { slug: 'plain' },
     { slug: 'alt', inputModalities: ['text', 'image'] },
+    { slug: 'spaced', input_modalities: [' text ', ' image'] },
+    { slug: 'imgonly', input_modalities: ['image'] },
+    { slug: 'reversed', input_modalities: ['image', 'text'] },
+    { slug: 'shadowed', input_modalities: [], inputModalities: ['text', 'image'] },
+    { slug: 'shadowed2', input_modalities: ['audio'], inputModalities: ['text', 'image'] },
   ] })
   const byId = id => withModalities.find(m => m.id === id)
   assert.deepEqual(byId('vision').input, ['text', 'image'])
@@ -116,6 +121,21 @@ async function pollUntil(fn, timeoutMs) {
   assert.equal(byId('empty').input, undefined)
   assert.equal(byId('plain').input, undefined, '目录没给模态不猜')
   assert.deepEqual(byId('alt').input, ['text', 'image'])
+  assert.deepEqual(byId('spaced').input, ['text', 'image'], '带空白的模态值不能被丢掉')
+  assert.deepEqual(byId('imgonly').input, ['text', 'image'], '声明 image 时必带 text，纯文本不被挡')
+  assert.deepEqual(byId('reversed').input, ['text', 'image'], '顺序固定 text 在前')
+  assert.deepEqual(byId('shadowed').input, ['text', 'image'], '主字段为空不能遮住备用拼写')
+  assert.deepEqual(byId('shadowed2').input, ['text', 'image'], '主字段全是陌生模态不能遮住备用拼写')
+  // 属性：任意模态组合收敛后只可能是 undefined / [text] / [text, image]
+  const pool = ['text', 'image', 'audio', 'TEXT', ' image ', '', 42, null]
+  for (let mask = 0; mask < (1 << pool.length); mask++) {
+    const raw = pool.filter((_, i) => mask & (1 << i))
+    const [m] = parseModelList({ models: [{ slug: 'p', input_modalities: raw }] })
+    assert.ok(m.input === undefined
+      || (m.input.length === 1 && m.input[0] === 'text')
+      || (m.input.length === 2 && m.input[0] === 'text' && m.input[1] === 'image'),
+    `模态组合 ${JSON.stringify(raw)} 收敛结果非法: ${JSON.stringify(m.input)}`)
+  }
   console.log('parseModelList input modalities: PASS')
 }
 

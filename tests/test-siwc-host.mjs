@@ -71,6 +71,12 @@ assert.equal(settingsServiceReady(null), false)
     id: 'old-efforts', name: 'Old Efforts', input: ['text', 'image'], reasoningEfforts: { low: 'low', high: 'high' },
   }, '只带 input 的目录也能继续同步档位')
 
+  // 非法来源不能原样进路由：缓存/手改污染的 input 先收敛，非法当没声明。
+  assert.deepEqual(routeModel({ id: 'x', name: 'X', input: ['audio'] }, undefined, undefined), { id: 'x', name: 'X' }, '目录缓存里的非法模态不写进路由')
+  assert.deepEqual(routeModel(catalogVision, { id: 'vision', name: 'Vision', input: ['audio'] }, undefined).input, ['text', 'image'], '用户配置非法时跟随目录，不保留非法值')
+  assert.deepEqual(routeModel(catalogText, { id: 'text', name: 'Text', input: ['image', 'image'] }, undefined).input, ['text', 'image'], '用户声明收敛去重并补 text')
+  assert.deepEqual(routeModel(catalogNoInput, { id: 'old', name: 'Old', input: 'text,image' }, undefined), { id: 'old', name: 'Old' }, '字符串形态的旧配置不原样保留')
+
   const route = routeValue('http://127.0.0.1:1234/v1', [catalogVision, catalogText], [], [])
   assert.equal(route.defaultInput[0], 'text', '路由级回退仍是保守的纯文本')
   assert.deepEqual(route.models.find(m => m.id === 'vision').input, ['text', 'image'])
