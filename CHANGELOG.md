@@ -2,6 +2,13 @@
 
 本项目的版本记录遵循 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/) 与 [语义化版本](https://semver.org/lang/zh-CN/)。
 
+## [0.12.1](https://github.com/songoao25/dsh-chatgpt-sub/compare/v0.12.0...v0.12.1) (2026-12-16)
+
+
+### Bug Fixes
+
+* support image input for subscription models that declare image modality ([#105](https://github.com/songoao25/dsh-chatgpt-sub/issues/105)) ([9fbaa9a](https://github.com/songoao25/dsh-chatgpt-sub/commit/9fbaa9a91d582736153594e4da4b2d98d152f0e7))
+
 ## [0.12.0](https://github.com/songoao25/dsh-chatgpt-sub/compare/v0.11.5...v0.12.0) (2026-12-15)
 
 
