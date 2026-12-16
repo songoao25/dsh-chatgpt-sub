@@ -62,6 +62,8 @@ assert.equal(settingsServiceReady(null), false)
   assert.deepEqual(routeModel(catalogVision, undefined, undefined), { id: 'vision', name: 'Vision', input: ['text', 'image'] })
   assert.deepEqual(routeModel(catalogText, { id: 'text', name: 'Text', input: ['text', 'image'] }, { id: 'text', name: 'Text', input: ['text', 'image'] }), { id: 'text', name: 'Text', input: ['text'] }, '用户没动过的 input 跟随目录收缩')
   assert.deepEqual(routeModel(catalogVision, { id: 'vision', name: 'My Vision', input: ['text'] }, undefined), { id: 'vision', name: 'My Vision', input: ['text'] }, '用户手工声明纯文本时保留，不被目录重新打开')
+  assert.deepEqual(routeModel(catalogVision, { id: 'vision', name: 'Vision', input: [] }, undefined), { id: 'vision', name: 'Vision', input: ['text', 'image'] }, '落盘的空 input 等于没声明，跟随目录补上图片')
+  assert.deepEqual(routeModel(catalogVision, { id: 'vision', name: 'Vision', input: [] }, { id: 'vision', name: 'Vision' }), { id: 'vision', name: 'Vision', input: ['text', 'image'] }, '老绑定升级：空 input 不是用户选择')
   const oldConfigured = { id: 'old', name: 'Old', input: ['text', 'image'] }
   assert.deepEqual(routeModel(catalogNoInput, oldConfigured, undefined), oldConfigured, '目录没给模态时不清掉现有 input')
   assert.deepEqual(routeModel(catalogNoInput, undefined, undefined), { id: 'old', name: 'Old' }, '没有历史配置也没有能力字段时不凭空写 input')
