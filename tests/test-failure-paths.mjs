@@ -95,6 +95,49 @@ async function pollUntil(fn, timeoutMs) {
   assert.equal(withLevels[5].reasoningEfforts, false)
   console.log('parseModelList reasoning levels: PASS')
 }
+{
+  // 输入模态：目录的 input_modalities 映射成 DSH 的 input；DSH 不认的值丢掉。
+  const withModalities = parseModelList({ models: [
+    { slug: 'vision', input_modalities: ['text', 'image'] },
+    { slug: 'shout', input_modalities: ['TEXT', 'Image', 'image', 'audio'] },
+    { slug: 'textonly', input_modalities: ['text'] },
+    { slug: 'weird', input_modalities: ['audio', 'video'] },
+    { slug: 'not-array', input_modalities: 'text,image' },
+    { slug: 'empty', input_modalities: [] },
+    { slug: 'plain' },
+    { slug: 'alt', inputModalities: ['text', 'image'] },
+    { slug: 'spaced', input_modalities: [' text ', ' image'] },
+    { slug: 'imgonly', input_modalities: ['image'] },
+    { slug: 'reversed', input_modalities: ['image', 'text'] },
+    { slug: 'shadowed', input_modalities: [], inputModalities: ['text', 'image'] },
+    { slug: 'shadowed2', input_modalities: ['audio'], inputModalities: ['text', 'image'] },
+  ] })
+  const byId = id => withModalities.find(m => m.id === id)
+  assert.deepEqual(byId('vision').input, ['text', 'image'])
+  assert.deepEqual(byId('shout').input, ['text', 'image'], '大小写归一、去重、丢掉 DSH 不认的模态')
+  assert.deepEqual(byId('textonly').input, ['text'])
+  assert.equal(byId('weird').input, undefined, '只含不认识的模态时不写 input')
+  assert.equal(byId('not-array').input, undefined)
+  assert.equal(byId('empty').input, undefined)
+  assert.equal(byId('plain').input, undefined, '目录没给模态不猜')
+  assert.deepEqual(byId('alt').input, ['text', 'image'])
+  assert.deepEqual(byId('spaced').input, ['text', 'image'], '带空白的模态值不能被丢掉')
+  assert.deepEqual(byId('imgonly').input, ['text', 'image'], '声明 image 时必带 text，纯文本不被挡')
+  assert.deepEqual(byId('reversed').input, ['text', 'image'], '顺序固定 text 在前')
+  assert.deepEqual(byId('shadowed').input, ['text', 'image'], '主字段为空不能遮住备用拼写')
+  assert.deepEqual(byId('shadowed2').input, ['text', 'image'], '主字段全是陌生模态不能遮住备用拼写')
+  // 属性：任意模态组合收敛后只可能是 undefined / [text] / [text, image]
+  const pool = ['text', 'image', 'audio', 'TEXT', ' image ', '', 42, null]
+  for (let mask = 0; mask < (1 << pool.length); mask++) {
+    const raw = pool.filter((_, i) => mask & (1 << i))
+    const [m] = parseModelList({ models: [{ slug: 'p', input_modalities: raw }] })
+    assert.ok(m.input === undefined
+      || (m.input.length === 1 && m.input[0] === 'text')
+      || (m.input.length === 2 && m.input[0] === 'text' && m.input[1] === 'image'),
+    `模态组合 ${JSON.stringify(raw)} 收敛结果非法: ${JSON.stringify(m.input)}`)
+  }
+  console.log('parseModelList input modalities: PASS')
+}
 
 // =====================================================================================
 // A1（代理侧）：超限请求必须真收到 413，而不是连接被重置
@@ -309,6 +352,7 @@ function seedFlag(overrides) {
   const ids = ['discovered', 'disabled', 'override', 'off-supported', 'custom-off', 'missing', 'previous', 'unknown-only']
   const cached = ids.map(id => ({ id, name: id }))
   cached.find(m => m.id === 'previous').reasoningEfforts = { high: 'high' }
+  cached.find(m => m.id === 'previous').input = ['text']
   const catalog = ids.map(slug => ({
     slug,
     supported_reasoning_levels: ['low', 'high', 'xhigh', 'max', 'ultra'].map(effort => ({ effort })),
@@ -317,6 +361,11 @@ function seedFlag(overrides) {
   catalog.find(m => m.slug === 'previous').supported_reasoning_levels = [{ effort: 'low' }]
   catalog.find(m => m.slug === 'unknown-only').supported_reasoning_levels = [{ effort: 'ultra' }]
   delete catalog.find(m => m.slug === 'missing').supported_reasoning_levels
+  catalog.find(m => m.slug === 'discovered').input_modalities = ['text', 'image']
+  catalog.find(m => m.slug === 'previous').input_modalities = ['text', 'image']
+  catalog.find(m => m.slug === 'override').input_modalities = ['text']
+  catalog.find(m => m.slug === 'disabled').input_modalities = ['text', 'image']
+  catalog.find(m => m.slug === 'unknown-only').input_modalities = ['text', 'audio']
 
   let attempts = 0
   const plugin = await startPlugin({
@@ -344,6 +393,11 @@ function seedFlag(overrides) {
 
     await plugin.intervalCallbacks[0]()
     assert.deepEqual(model('discovered').reasoningEfforts, { low: 'low', high: 'high', xhigh: 'xhigh', max: 'max' })
+    assert.deepEqual(model('discovered').input, ['text', 'image'], '目录声明了 image 的模型要带上图片输入')
+    assert.deepEqual(model('disabled').input, ['text', 'image'])
+    assert.deepEqual(model('unknown-only').input, ['text'])
+    assert.equal(model('missing').input, undefined, '目录没给模态的模型不写 input')
+    assert.deepEqual(model('previous').input, ['text', 'image'], '上轮从目录同步的 input 要被新目录替换')
     assert.equal(model('disabled').reasoningEfforts, false, '用户关掉的档位选择不许被目录重新打开')
     assert.deepEqual(model('override'), { id: 'override', name: 'My model', input: ['text', 'image'], reasoningEfforts: { high: 'high' } }, '手工改的名字和输入方式保留，只修掉不支持的 off')
     assert.deepEqual(model('off-supported').reasoningEfforts, { off: null, high: 'high' }, '目录支持 none 时，off:null 原样保留')
@@ -352,8 +406,9 @@ function seedFlag(overrides) {
     assert.deepEqual(model('previous').reasoningEfforts, { low: 'low' }, '上轮同步生成的档位表要被新目录替换')
     assert.equal(model('unknown-only').reasoningEfforts, false, '只有 DSH 不认的档位时不提供档位选择')
     const saved = JSON.parse(readFileSync(process.env.DSH_CHATGPT_BIND_FILE))
-    assert.equal(saved.modelCatalogVersion, 2)
+    assert.equal(saved.modelCatalogVersion, 3)
     assert.ok(saved.models.find(m => m.id === 'discovered').supportedWireEfforts.includes('ultra'), '原始 wire 档位要存下来，供以后 DSH 支持时用')
+    assert.deepEqual(saved.models.find(m => m.id === 'discovered').input, ['text', 'image'], '模态能力随目录缓存，断网时沿用')
     assert.ok(saved.models.find(m => m.id === 'unknown-only').supportedWireEfforts.includes('ultra'))
     await plugin.intervalCallbacks[0]()
     assert.equal(attempts, 2, '升级完的缓存下轮不再重复拉目录')

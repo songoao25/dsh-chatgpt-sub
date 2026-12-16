@@ -320,6 +320,35 @@ export function hasPlanUsage(scopes) {
 // 目录里更新的 wire 值，映射本身不在这个集合里。
 const DSH_REASONING_LEVELS = new Set(['minimal', 'low', 'medium', 'high', 'xhigh', 'max'])
 
+// DSH 的 pi-ai 模型 input 只认这两种模态；其它值（audio/video…）DSH 不接，
+// 声明的集合里只留它认识的。
+const DSH_INPUT_MODALITIES = new Set(['text', 'image'])
+
+// 从 /v1/models 条目的 input_modalities 推出 DSH 的 input。
+// 返回 undefined 表示目录没给可用的能力信息（缺字段、或全是 DSH 不认识的值），
+// 让调用方沿用旧配置/回退值，而不是猜一个。
+// 把任意来源的模态列表收敛成 DSH 的 input：只留 text/image、去空白与
+// 大小写差异、去重、固定 text 在前；只要声明了 image 就必带 text
+// （聊天输入框永远要发文本，image-only 会把纯文本也挡掉）。
+// 没有可用模态时返回 undefined，表示「没声明」，不猜。
+export function sanitizeInputModalities(raw) {
+  if (!Array.isArray(raw)) return undefined
+  const found = new Set()
+  for (const value of raw) {
+    if (typeof value !== 'string') continue
+    const modality = value.trim().toLowerCase()
+    if (DSH_INPUT_MODALITIES.has(modality)) found.add(modality)
+  }
+  if (found.size === 0) return undefined
+  return found.has('image') ? ['text', 'image'] : ['text']
+}
+
+function parseInputModalities(entry) {
+  // 两种拼写都看：主字段为空/全是 DSH 不认的值时，不能遮住备用字段。
+  return sanitizeInputModalities(entry.input_modalities)
+    ?? sanitizeInputModalities(entry.inputModalities)
+}
+
 // /v1/models 的形状：{ models: [{ slug, display_name, visibility }] }，与 API key 的 data/id 不同。
 export function parseModelList(json) {
   if (!isObject(json) || !Array.isArray(json.models)) return []
@@ -335,6 +364,10 @@ export function parseModelList(json) {
       id: entry.slug,
       name: isNonEmptyString(entry.display_name) ? entry.display_name : entry.slug,
     }
+    // 目录里的 input_modalities 是模型能收什么输入的唯一来源：不读它，
+    // DSH 就会把订阅下的视觉模型当成纯文本模型（发图在宿主层被拒）。
+    const input = parseInputModalities(entry)
+    if (input !== undefined) model.input = input
     if (Array.isArray(entry.supported_reasoning_levels)) {
       const levels = entry.supported_reasoning_levels.filter(level => isObject(level) && isNonEmptyString(level.effort))
       model.supportedWireEfforts = [...new Set(levels.map(level => level.effort))]

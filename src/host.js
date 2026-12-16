@@ -14,7 +14,7 @@ import { PACKAGE_DIR, PACKAGE_NAME, UPDATE_REGISTRY_URL, compareSemver, packageV
 import {
   API_ORIGIN, APP_NAME_HINT, CALLBACK_PATH, DYNAMIC_CLIENT_ID,
   accountFromIdToken, buildAuthorizeUrl, createPkcePair, exchangeAuthorizationCode,
-  hasPlanUsage, maskEmail, newState, parseCallbackParams, parseModelList,
+  hasPlanUsage, maskEmail, newState, parseCallbackParams, parseModelList, sanitizeInputModalities,
   refreshTokens, revokeRefreshToken, verifyIdToken,
 } from './siwc.js'
 import { classifyHttpFailure, classifyNetworkError } from './network.js'
@@ -165,7 +165,8 @@ const OAUTH_CALLBACK_TIMEOUT_MS = Number(process.env.DSH_CHATGPT_OAUTH_TIMEOUT_M
   : 5 * 60 * 1000
 // 旧绑定文件只缓存了模型 id 和名字，没有档位能力。版本号对不上时下轮
 // 同步重新拉一次目录补齐，拉不到就沿用旧缓存、这一轮不升级。
-const MODEL_CATALOG_VERSION = 2
+// v3：目录开始记录 input_modalities，旧绑定要重拉一次补齐模态。
+const MODEL_CATALOG_VERSION = 3
 const SYNC_INTERVAL_MS = 10 * 60 * 1000
 const REFRESH_AHEAD_MS = 10 * 60 * 1000
 const DEFAULT_CONTEXT_WINDOW = 128000
@@ -321,6 +322,72 @@ function pickDefaultModel(models, previous) {
   const preferred = ['gpt-6.1-sol', 'gpt-6-sol', 'gpt-5.6-sol', 'gpt-5.5', 'gpt-5.4']
   for (const id of preferred) if (ids.includes(id)) return id
   return ids.length > 0 ? ids[0] : null
+}
+
+// 目录里的一个模型 → 写进路由配置的模型条目。
+// input 与 reasoningEfforts 一样：用户手工改过的值保留，只有「没写过」或
+// 「还是上一轮目录同步生成的值」才跟目录更新。
+export function routeModel(model, configured, previous) {
+  const entry = { ...configured, id: model.id }
+  if (entry.name === undefined || entry.name === previous?.name) entry.name = model.name
+  // 三处来源都先收敛：目录缓存可能被旧版/手改污染，用户配置也可能写了
+  // DSH 不认的值。非法值当「没声明」，不原样写进路由让宿主去猜。
+  const configuredInput = sanitizeInputModalities(configured?.input)
+  const catalogInput = sanitizeInputModalities(model.input)
+  const previousInput = sanitizeInputModalities(previous?.input)
+  // DSH 把空的 input 列表当「没声明」处理（回退路由的 defaultInput），
+  // 而设置层落盘时会给没写的模型补一个 input: []。这种空表不能当成
+  // 用户的选择，否则老绑定升级后永远拿不到目录里的 image。
+  if (catalogInput) {
+    if (!configuredInput || isDeepStrictEqual(configuredInput, previousInput)) {
+      entry.input = catalogInput
+    } else {
+      entry.input = configuredInput
+    }
+  } else if (configuredInput) {
+    entry.input = configuredInput
+  } else {
+    delete entry.input
+  }
+  // 目录这次没给模态（旧缓存、拉取失败）：不写 input，沿用现有配置或
+  // 路由的 defaultInput。绝不在这里把用户已声明的图片输入清掉。
+  if (!Array.isArray(model.supportedWireEfforts)) return entry
+
+  const configuredEfforts = configured?.reasoningEfforts
+  if (configuredEfforts === undefined || isDeepStrictEqual(configuredEfforts, previous?.reasoningEfforts)) {
+    entry.reasoningEfforts = model.reasoningEfforts
+  } else if (configuredEfforts && Object.hasOwn(configuredEfforts, 'off') && model.supportedWireEfforts.length) {
+    // openai-responses 里 DSH 的 off:null 会发成 "none"。目录没列出这
+    // 个值时，把 off 换成目录支持的关档、或者直接去掉，让模型自己选
+    // 默认强度，而不是让客户端对着不支持的档位报 400。
+    const wire = configuredEfforts.off ?? 'none'
+    if (!model.supportedWireEfforts.includes(wire)) {
+      const efforts = { ...configuredEfforts }
+      if (model.reasoningEfforts?.off !== undefined) efforts.off = model.reasoningEfforts.off
+      else delete efforts.off
+      entry.reasoningEfforts = Object.keys(efforts).length ? efforts : model.reasoningEfforts
+    }
+  }
+  return entry
+}
+
+export function routeValue(baseUrl, models, existingModels, previousModels) {
+  return {
+    displayName: PROVIDER_DISPLAY,
+    api: 'openai-responses',
+    baseURL: baseUrl,
+    apiKeyEnv: TOKEN_REF,
+    models: models.map(function (model) {
+      const configured = existingModels.find(entry => entry.id === model.id)
+      const previous = previousModels.find(entry => entry.id === model.id)
+      return routeModel(model, configured, previous)
+    }),
+    defaultContextWindow: DEFAULT_CONTEXT_WINDOW,
+    defaultMaxTokens: DEFAULT_MAX_TOKENS,
+    // 目录没给模态时的保守回退；模型自己声明了 input 的以模型为准。
+    defaultInput: ['text'],
+    transport: 'sse',
+  }
 }
 
 export { readSettingsSection, settingsServiceReady, parseSession, pickDefaultModel, planDisplayName, needsRefresh, terminalRefreshError }
@@ -488,47 +555,6 @@ export default {
         }, 'dsh-chatgpt-sub: outbound proxy')
       }
     } catch (err) {}
-
-    function routeModel(model, configured, previous) {
-      const entry = { ...configured, id: model.id }
-      if (entry.name === undefined || entry.name === previous?.name) entry.name = model.name
-      if (!Array.isArray(model.supportedWireEfforts)) return entry
-
-      const configuredEfforts = configured?.reasoningEfforts
-      if (configuredEfforts === undefined || isDeepStrictEqual(configuredEfforts, previous?.reasoningEfforts)) {
-        entry.reasoningEfforts = model.reasoningEfforts
-      } else if (configuredEfforts && Object.hasOwn(configuredEfforts, 'off') && model.supportedWireEfforts.length) {
-        // openai-responses 里 DSH 的 off:null 会发成 "none"。目录没列出这
-        // 个值时，把 off 换成目录支持的关档、或者直接去掉，让模型自己选
-        // 默认强度，而不是让客户端对着不支持的档位报 400。
-        const wire = configuredEfforts.off ?? 'none'
-        if (!model.supportedWireEfforts.includes(wire)) {
-          const efforts = { ...configuredEfforts }
-          if (model.reasoningEfforts?.off !== undefined) efforts.off = model.reasoningEfforts.off
-          else delete efforts.off
-          entry.reasoningEfforts = Object.keys(efforts).length ? efforts : model.reasoningEfforts
-        }
-      }
-      return entry
-    }
-
-    function routeValue(baseUrl, models, existingModels, previousModels) {
-      return {
-        displayName: PROVIDER_DISPLAY,
-        api: 'openai-responses',
-        baseURL: baseUrl,
-        apiKeyEnv: TOKEN_REF,
-        models: models.map(function (model) {
-          const configured = existingModels.find(entry => entry.id === model.id)
-          const previous = previousModels.find(entry => entry.id === model.id)
-          return routeModel(model, configured, previous)
-        }),
-        defaultContextWindow: DEFAULT_CONTEXT_WINDOW,
-        defaultMaxTokens: DEFAULT_MAX_TOKENS,
-        defaultInput: ['text'],
-        transport: 'sse',
-      }
-    }
 
     async function ensureRoute(flag, models) {
       const service = settings()
