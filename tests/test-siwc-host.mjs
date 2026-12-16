@@ -2,7 +2,7 @@
 import assert from 'node:assert/strict'
 import {
   parseSession, pickDefaultModel, planDisplayName, needsRefresh, terminalRefreshError,
-  readSettingsSection, settingsServiceReady,
+  readSettingsSection, settingsServiceReady, routeModel, routeValue,
 } from '../src/host.js'
 
 const session = parseSession({
@@ -50,5 +50,29 @@ assert.deepEqual(readSettingsSection(described, 'llm-pi-ai'), { providers: { x: 
 assert.equal(settingsServiceReady(described), true)
 assert.equal(settingsServiceReady({ mutate() {} }), false)
 assert.equal(settingsServiceReady(null), false)
+
+// routeModel / routeValue：目录给的 input 落到路由的模型条目上，
+// 用户手工改过的输入方式保留，目录没给能力时沿用现有配置。
+{
+  const catalogVision = { id: 'vision', name: 'Vision', input: ['text', 'image'] }
+  const catalogText = { id: 'text', name: 'Text', input: ['text'] }
+  const catalogNoInput = { id: 'old', name: 'Old' }
+  const catalogNoInputWithEfforts = { id: 'old-efforts', name: 'Old Efforts', input: ['text', 'image'], reasoningEfforts: { low: 'low', high: 'high' }, supportedWireEfforts: ['low', 'high'] }
+
+  assert.deepEqual(routeModel(catalogVision, undefined, undefined), { id: 'vision', name: 'Vision', input: ['text', 'image'] })
+  assert.deepEqual(routeModel(catalogText, { id: 'text', name: 'Text', input: ['text', 'image'] }, { id: 'text', name: 'Text', input: ['text', 'image'] }), { id: 'text', name: 'Text', input: ['text'] }, '用户没动过的 input 跟随目录收缩')
+  assert.deepEqual(routeModel(catalogVision, { id: 'vision', name: 'My Vision', input: ['text'] }, undefined), { id: 'vision', name: 'My Vision', input: ['text'] }, '用户手工声明纯文本时保留，不被目录重新打开')
+  const oldConfigured = { id: 'old', name: 'Old', input: ['text', 'image'] }
+  assert.deepEqual(routeModel(catalogNoInput, oldConfigured, undefined), oldConfigured, '目录没给模态时不清掉现有 input')
+  assert.deepEqual(routeModel(catalogNoInput, undefined, undefined), { id: 'old', name: 'Old' }, '没有历史配置也没有能力字段时不凭空写 input')
+  assert.deepEqual(routeModel(catalogNoInputWithEfforts, { id: 'old-efforts', name: 'Old Efforts' }, undefined), {
+    id: 'old-efforts', name: 'Old Efforts', input: ['text', 'image'], reasoningEfforts: { low: 'low', high: 'high' },
+  }, '只带 input 的目录也能继续同步档位')
+
+  const route = routeValue('http://127.0.0.1:1234/v1', [catalogVision, catalogText], [], [])
+  assert.equal(route.defaultInput[0], 'text', '路由级回退仍是保守的纯文本')
+  assert.deepEqual(route.models.find(m => m.id === 'vision').input, ['text', 'image'])
+  assert.deepEqual(route.models.find(m => m.id === 'text').input, ['text'])
+}
 
 console.log('session, refresh decision and settings helpers: PASS')
