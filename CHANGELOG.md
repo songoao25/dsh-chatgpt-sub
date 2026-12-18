@@ -2,6 +2,17 @@
 
 本项目的版本记录遵循 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/) 与 [语义化版本](https://semver.org/lang/zh-CN/)。
 
+## [1.0.0](https://github.com/songoao25/dsh-chatgpt-sub/compare/v0.12.1...v1.0.0) (2026-12-18)
+
+
+### ⚠ BREAKING CHANGES
+
+* multi-account ChatGPT subscriptions ([#109](https://github.com/songoao25/dsh-chatgpt-sub/issues/109))
+
+### Features
+
+* multi-account ChatGPT subscriptions ([#109](https://github.com/songoao25/dsh-chatgpt-sub/issues/109)) ([0e80d02](https://github.com/songoao25/dsh-chatgpt-sub/commit/0e80d020cd4b3964ce9a48e5d0639b9f57c46b14))
+
 ## [0.12.1](https://github.com/songoao25/dsh-chatgpt-sub/compare/v0.12.0...v0.12.1) (2026-12-16)
 
 
