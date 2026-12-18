@@ -1092,6 +1092,7 @@ export default {
           quotaKeepInFlight = keepCodexQuota(CODEX_AUTH_FILE, {
             enabled: CODEX_QUOTA_KEEP_ENABLED,
             expectedSubject: active.subject || null,
+            fetchImpl: proxyFetch,
             log: function (message) { try { console.warn('[dsh-chatgpt-sub] ' + message) } catch (err) {} },
           }).catch(function () { return null }).finally(function () { quotaKeepInFlight = null })
         }
