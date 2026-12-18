@@ -27,14 +27,28 @@ const files = [
   'test-failure-paths.mjs',
   'test-install-owner.mjs',
   'test-proxy-options.mjs',
+  'test-account-storage.mjs',
+  'test-account-migration.mjs',
+  'test-legacy-rollback-runtime.mjs',
+  'test-account-security.mjs',
+  'test-account-client.mjs',
+  'test-multi-account.mjs',
+  'test-account-hardening.mjs',
+  'test-rc-runtime.mjs',
 ]
 
-let allPass = true
+let passed = 0, failed = 0, skipped = 0
 for (const f of files) {
   console.log(`\n=== ${f} ===`)
+  if (f === 'test-rc-runtime.mjs' && !process.env.DSH_RC_RUNTIME_ROOT) {
+    console.log('SKIP 独立 DSH 兼容验证：需设置 DSH_RC_RUNTIME_ROOT，本次不计入通过')
+    skipped++
+    continue
+  }
   const res = spawnSync(process.execPath, [join(root, 'tests', f)], { stdio: 'inherit', cwd: root, env: { ...process.env, DSH_CHATGPT_SELF_UPDATE: 'off' } })
-  if (res.status !== 0) allPass = false
+  if (res.status === 0) passed++
+  else failed++
 }
 
-console.log('\n' + (allPass ? '全量测试全部通过' : '存在失败用例'))
-process.exit(allPass ? 0 : 1)
+console.log(`\n测试入口：通过 ${passed}，失败 ${failed}，跳过 ${skipped}`)
+process.exit(failed === 0 ? 0 : 1)

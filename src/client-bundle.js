@@ -24,7 +24,7 @@ module.exports = {
     const PREFIX = '/_dsh/dsh-chatgpt-sub';
     // DSH 0.1.7 desktop host enforces POST for state-changing RPCs, even
     // when the call has no JSON arguments. Keep read-only status polling GET.
-    const MUTATING_RPC = { startCodexOAuth: true, unbindCodex: true, checkUpdate: true, enterUpdatePage: true, installUpdate: true, runUpdateCheck: true, setUpdateAuto: true, rollbackUpdate: true, setProxyConfig: true };
+    const MUTATING_RPC = { addCodexAccount: true, startCodexOAuth: true, unbindCodex: true, setDefaultAccount: true, renameAccount: true, setAccountDefaultModel: true, retryAccount: true, checkUpdate: true, enterUpdatePage: true, installUpdate: true, runUpdateCheck: true, setUpdateAuto: true, rollbackUpdate: true, setProxyConfig: true };
     function rpc(method, args) {
       const url = PREFIX + '/' + method;
       const controller = new AbortController();
@@ -54,7 +54,7 @@ module.exports = {
     function native(name) {
       if (!PRIMITIVES) return null;
       var member = PRIMITIVES[name];
-      return typeof member === 'function' || (member && typeof member === 'object') ? member : null;
+      return typeof member === 'function' || (member && typeof member === 'object' && member.$$typeof) ? member : null;
     }
     var NativeButton = native('Button');
     // 自动/手动是「二选一」，宿主对应用 SegmentedControl（tablist + 滑动指示块 + 方向键走位）。
@@ -64,15 +64,13 @@ module.exports = {
     // 取不到 Menu 才退回 <select>。同样取自兄弟插件（dsh-bottom-info-bar）时区选择的先例。
     var NativeMenu = native('Menu');
     // 破坏性操作确认走宿主原生 RiskConfirmation（勾选后才可点确认的弹窗），
-    // 取不到退回 window.confirm——两条路径都保证「未确认不执行」。
+    // 账号解绑取不到时仍用带勾选框的独立弹窗；更新卡保留原有 confirm 兼容路径。
     var NativeRiskConfirmation = native('RiskConfirmation');
     // 结果提示（绑定失败、解绑失败）走宿主原生 Toast，取不到退回 alert。
     var NativeToast = native('Toast');
     // 折叠/下拉箭头取自 primitives；导出名跟着宿主版本变过（Regular/Medium 档位 vs 旧的 14），
     // 都取不到时退回 CSS 画的箭头。绝不把 undefined 交给 React.createElement。
-    var NativeChevron = PRIMITIVES
-      ? (PRIMITIVES.IconChevronDownOutlineRegular || PRIMITIVES.IconChevronDownOutlineMedium || null)
-      : null;
+    var NativeChevron = native('IconChevronDownOutlineRegular') || native('IconChevronDownOutlineMedium');
     // h 必须支持多 children（React.createElement 接受可变参数；组件多处传多个子元素）
     function h(tag, props) {
       var args = [tag, props];
@@ -242,7 +240,35 @@ module.exports = {
         /* 更新方式兜底（宿主没有 SegmentedControl 时退回两个 role=radio 按钮）。 */
         .cgpt-mode { display: flex; flex-wrap: wrap; gap: 4px; }
         .cgpt-mode .cgpt-btn[aria-checked="true"] { background: var(--dsw-alias-interactive-bg-hover, rgba(128,128,128,0.08)); border-color: var(--dsw-alias-brand-primary); }
-        @media (max-width: 600px) { .cgpt-row { align-items: flex-start; } .cgpt-controls { justify-content: flex-start; margin-left: 0; } }
+        .cgpt-accountToolbar { display: flex; flex-wrap: wrap; align-items: flex-start; justify-content: space-between; gap: 8px 16px; min-width: 0; }
+        .cgpt-accountToolbar > .cgpt-cardHead { flex: 1 1 180px; width: auto; }
+        .cgpt-accountToolbar > button { flex: none; }
+        .cgpt-overview { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 8px; margin: 0; }
+        .cgpt-stat { min-width: 0; padding: 10px; border-radius: 12px; background: var(--dsw-alias-bg-layer-1, rgba(128,128,128,.08)); }
+        .cgpt-stat dt { color: var(--dsw-alias-label-secondary, inherit); font-size: 12px; overflow-wrap: anywhere; }
+        .cgpt-stat dd { margin: 4px 0 0; font-size: 22px; font-weight: 600; }
+        .cgpt-accountGrid { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 310px), 1fr)); gap: 8px; min-width: 0; }
+        .cgpt-account { display: flex; flex-direction: column; gap: 12px; min-width: 0; padding: 14px; border: .5px solid var(--cgpt-card-stroke); border-radius: 14px; background: var(--dsw-alias-bg-layer-1, transparent); overflow-wrap: anywhere; }
+        .cgpt-accountHead, .cgpt-accountBadges, .cgpt-accountActions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; min-width: 0; }
+        .cgpt-accountName { flex: 1; margin: 0; min-width: 0; font-size: 14px; font-weight: 600; }
+        .cgpt-accountMeta { margin: 0; display: flex; flex-direction: column; gap: 6px; color: var(--dsw-alias-label-secondary, inherit); font-size: 12px; }
+        .cgpt-accountMeta > div { display: flex; flex-wrap: wrap; gap: 4px 8px; }
+        .cgpt-accountMeta dt { font-weight: 500; }
+        .cgpt-accountMeta dd { margin: 0; min-width: 0; overflow-wrap: anywhere; }
+        .cgpt-accountModel { display: flex; flex-direction: column; gap: 6px; margin-top: auto; min-width: 0; font-size: 12px; }
+        .cgpt-accountModel select { width: 100%; }
+        .cgpt-accountActions { margin-top: 2px; }
+        .cgpt-modalBackdrop { position: fixed; inset: 0; z-index: 1000; display: grid; place-items: center; padding: 16px; background: rgba(0,0,0,.48); }
+        .cgpt-dialog { width: min(100%, 440px); max-height: 85dvh; overflow: auto; display: flex; flex-direction: column; gap: 16px; padding: 22px; border-radius: 18px; border: .5px solid var(--cgpt-card-stroke); color: var(--dsw-alias-label-primary, CanvasText); background: var(--dsw-alias-bg-layer-2, Canvas); box-shadow: 0 12px 50px rgba(0,0,0,.24); }
+        .cgpt-dialog h3, .cgpt-dialog p { margin: 0; overflow-wrap: anywhere; }
+        .cgpt-dialog label { display: flex; flex-direction: column; gap: 8px; font-size: 13px; }
+        .cgpt-dialog .cgpt-ack { flex-direction: row; align-items: flex-start; }
+        .cgpt-ack input { flex: none; margin-top: 3px; accent-color: var(--dsw-alias-state-business-primary, Highlight); }
+        .cgpt-dialogActions { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 8px; }
+        .cgpt-page input, .cgpt-page select { color-scheme: light dark; }
+        .cgpt-page :focus-visible { outline: 2px solid var(--dsw-alias-state-business-primary, Highlight); outline-offset: 2px; }
+        @media (max-width: 600px) { .cgpt-row { align-items: flex-start; } .cgpt-controls { justify-content: flex-start; margin-left: 0; } .cgpt-overview { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+        @media (max-width: 360px) { .cgpt-accountActions > * { flex: 1 1 auto; } .cgpt-dialog { padding: 16px; } }
         @media (prefers-reduced-motion: reduce) { .cgpt-btn, .cgpt-row, .cgpt-cardDisclosure, .cgpt-collapse, .cgpt-chevronIcon, .cgpt-chevronGlyph { transition: none; } }
       `;
       document.head.appendChild(style);
@@ -344,7 +370,8 @@ module.exports = {
           className: 'cgpt-language',
           value: props.value,
           'aria-label': props.label,
-          onChange: function (event) { props.onChange(event.target.value); },
+          disabled: props.disabled,
+          onChange: function (event) { if (!props.disabled) props.onChange(event.target.value); },
           key: props.key,
         }, props.options.map(function (option) {
           return h('option', { key: option.value, value: option.value }, option.label);
@@ -359,7 +386,8 @@ module.exports = {
         className: 'cgpt-selectTrigger' + (open ? ' cgpt-selectTrigger--open' : ''),
         ariaLabel: props.label,
         title: props.label,
-        onClick: function () { setOpen(!open); },
+        disabled: props.disabled,
+        onClick: function () { if (!props.disabled) setOpen(!open); },
         children: hList('span', { className: 'cgpt-selectLabel' }, [
           h('span', { className: 'cgpt-selectValue', key: 'v' }, current ? current.label : props.value),
           NativeChevron
@@ -372,7 +400,7 @@ module.exports = {
         anchor: trigger,
         items: props.options.map(function (option) { return { id: option.value, label: option.label }; }),
         selectedId: props.value,
-        onSelect: function (id) { setOpen(false); props.onChange(id); },
+        onSelect: function (id) { setOpen(false); if (!props.disabled) props.onChange(id); },
         onClose: function () { setOpen(false); },
         align: 'start',
         portal: true,
@@ -785,22 +813,20 @@ module.exports = {
     }
 
     function SubscriptionPage(props) {
-      var _React$useState = React.useState(null),
-          status = _React$useState[0],
-          setStatus = _React$useState[1];
-      var _React$useState2 = React.useState(false),
-          authorizing = _React$useState2[0],
-          setAuthorizing = _React$useState2[1];
-      var pollRef = React.useRef(null);
+      var statusPair = React.useState(null), status = statusPair[0], setStatus = statusPair[1];
       var languageState = React.useState(0);
       var languageErrorState = React.useState(null);
-      var toastPair = React.useState(null);
-      var toast = toastPair[0], setToast = toastPair[1];
-      var unbindPair = React.useState(false);
-      var unbindOpen = unbindPair[0], setUnbindOpen = unbindPair[1];
-      var unbindAckPair = React.useState(false);
-      var unbindAck = unbindAckPair[0], setUnbindAck = unbindAckPair[1];
-      // 结果提示：宿主原生 Toast（失败文案自带警示图标）；取不到才退回 alert。
+      var toastPair = React.useState(null), toast = toastPair[0], setToast = toastPair[1];
+      var failurePair = React.useState(null), failure = failurePair[0], setFailure = failurePair[1];
+      var noticePair = React.useState(null), notice = noticePair[0], setNotice = noticePair[1];
+      var pendingPair = React.useState({}), pending = pendingPair[0], setPending = pendingPair[1];
+      var oauthPair = React.useState(null), oauthAccount = oauthPair[0], setOauthAccount = oauthPair[1];
+      var dialogPair = React.useState(null), dialog = dialogPair[0], setDialog = dialogPair[1];
+      var namePair = React.useState(''), name = namePair[0], setName = namePair[1];
+      var unbindPair = React.useState(null), unbindAccount = unbindPair[0], setUnbindAccount = unbindPair[1];
+      var unbindAckPair = React.useState(false), unbindAck = unbindAckPair[0], setUnbindAck = unbindAckPair[1];
+      var active = React.useRef(false), sequence = React.useRef(0), locks = React.useRef({});
+      var oauthLock = React.useRef(null), oauthStarting = React.useRef(false);
       var notify = React.useCallback(function (text) {
         if (NativeToast) setToast({ id: Date.now(), text: text });
         else alert(text);
@@ -808,75 +834,101 @@ module.exports = {
       React.useEffect(function () {
         return languageRuntime.subscribe(function () { languageState[1](function (value) { return value + 1; }); });
       }, []);
-
-
-      // 加载状态 + 轮询
-      var load = React.useCallback(function () {
-        rpc('getCodexBridgeStatus').then(function (s) { setStatus(s); }).catch(function (e) { setStatus({ ok: false, loadFailed: true, error: { message: t('ui.loadFailed') } }); });
-      }, []);
-
+      function entries(state) {
+        if (!state) return [];
+        if (Array.isArray(state.accounts)) return state.accounts;
+        // 旧版单账号状态没有账号列表：用已翻译的通用称呼当展示名，
+        // 免得把内部 id（"default"）当英文文案露在中文页面上。
+        return state.bound || state.oauthInFlight ? [Object.assign({ id: state.defaultAccountId || 'default', displayName: t('ui.account') }, state)] : [];
+      }
+      // The request sequence prevents an older poll replacing a newer mutation.
+      function load() {
+        var request = ++sequence.current;
+        return rpc('getCodexBridgeStatus').then(function (result) {
+          if (!active.current || request !== sequence.current) return null;
+          setStatus(result); setFailure(null);
+          var list = entries(result);
+          if (oauthLock.current && !oauthStarting.current && !result.oauthInFlight && !list.some(function (account) { return account.oauthInFlight; })) {
+            oauthLock.current = null; setOauthAccount(null);
+          }
+          return result;
+        }).catch(function () {
+          if (active.current && request === sequence.current) setFailure(t('ui.loadFailed'));
+          return null;
+        });
+      }
       React.useEffect(function () {
-        load();
-        var timer = window.setInterval(load, 5000); // 每 5s 刷新一次（授权中时更快感知）
-        return function () {
-          window.clearInterval(timer);
-          if (pollRef.current !== null) {
-            window.clearInterval(pollRef.current);
-            pollRef.current = null;
-          }
-        };
-      }, [load]);
-
-      // 授权按钮处理
-      var handleAuthorize = React.useCallback(function () {
-        if (authorizing) return;
-        setAuthorizing(true);
-        rpc('startCodexOAuth', { language: languageRuntime.locale() }).then(function (res) {
-          if (!res.ok) {
-            notify(t('ui.startFailed') + (errorText(res.error) || t('ui.unknownReason')));
-            setAuthorizing(false);
-            return;
-          }
-          // 打开浏览器授权页（window.open 兜底；host 也会尝试 open shell）
-          if (res.authorizeUrl) window.open(res.authorizeUrl, '_blank');
-          // 轮询直到完成；组件卸载或授权结束时必须清理定时器
-          if (pollRef.current !== null) window.clearInterval(pollRef.current);
-          pollRef.current = window.setInterval(function () {
-            rpc('getCodexBridgeStatus').then(function (s) {
-              setStatus(s);
-              if (s.bound || !s.oauthInFlight) {
-                window.clearInterval(pollRef.current);
-                pollRef.current = null;
-                setAuthorizing(false);
-              }
-            }).catch(function () {
-              window.clearInterval(pollRef.current);
-              pollRef.current = null;
-              setAuthorizing(false);
-            });
-          }, 2000);
-        }).catch(function (e) {
-          notify(t('ui.startError') + e.message);
-          setAuthorizing(false);
+        active.current = true; load();
+        var timer = window.setInterval(function () { if (!Object.keys(locks.current).length) load(); }, 2000);
+        return function () { active.current = false; sequence.current++; window.clearInterval(timer); };
+      }, []);
+      function action(method, args, key) {
+        if (!active.current || locks.current[key]) return Promise.resolve(null);
+        locks.current[key] = true; sequence.current++;
+        setPending(Object.assign({}, locks.current)); setFailure(null); setNotice(null);
+        return rpc(method, args).then(function (result) {
+          if (!active.current) return null;
+          if (result && result.ok === false) throw new Error(errorText(result.error) || t('ui.unknownReason'));
+          return result;
+        }).catch(function (error) {
+          if (active.current) setFailure(error.message || t('ui.unknownReason'));
+          return null;
+        }).finally(function () {
+          delete locks.current[key];
+          if (active.current) setPending(Object.assign({}, locks.current));
         });
-      }, [authorizing, notify]);
-
-      // 解绑：宿主有原生 RiskConfirmation 就先弹原生确认（勾选后才能点确认），
-      // 取不到才退回 window.confirm——两条路径都保证「未确认不解绑」。
-      var runUnbind = React.useCallback(function () {
-        rpc('unbindCodex').then(function (res) {
-          if (res.ok) { load(); } else { notify(t('ui.unbindFailed') + (errorText(res.error) || t('ui.retry'))); }
+      }
+      function change(method, args, key) {
+        return action(method, args, key).then(function (result) { if (result && active.current) return load(); return null; });
+      }
+      function authorize(accountId) {
+        if (oauthLock.current || entries(status).some(function (account) { return account.oauthInFlight; })) return Promise.resolve(null);
+        oauthLock.current = accountId; oauthStarting.current = true; setOauthAccount(accountId);
+        return action('startCodexOAuth', { accountId: accountId, language: languageRuntime.locale() }, accountId).then(function (result) {
+          oauthStarting.current = false;
+          if (!active.current) return;
+          if (!result) { oauthLock.current = null; setOauthAccount(null); return; }
+          if (result.authorizeUrl) window.open(result.authorizeUrl, '_blank', 'noopener,noreferrer');
+          load();
         });
-      }, [load, notify]);
-      var handleUnbind = React.useCallback(function () {
-        if (NativeRiskConfirmation) { setUnbindAck(false); setUnbindOpen(true); return; }
-        if (confirm(t('ui.unbindConfirm'))) runUnbind();
-      }, [runUnbind]);
+      }
+      function saveName() {
+        var value = name.trim();
+        if (!dialog || !value) return;
+        if (dialog.kind === 'rename') {
+          change('renameAccount', { accountId: dialog.account.id, displayName: value }, dialog.account.id).then(function (result) {
+            if (result && active.current) setDialog(null);
+          });
+        } else {
+          if (oauthLock.current) return;
+          action('addCodexAccount', { displayName: value, language: languageRuntime.locale() }, '__add').then(function (result) {
+            if (!result || !active.current) return;
+            var accountId = result.accountId || (result.account && result.account.id) || result.id;
+            setDialog(null);
+            if (accountId) authorize(accountId);
+            else { setFailure(t('error.account.unknown')); load(); }
+          });
+        }
+      }
+      function runUnbind() {
+        if (!unbindAccount || !unbindAck || locks.current[unbindAccount.id]) return;
+        action('unbindCodex', { accountId: unbindAccount.id }, unbindAccount.id).then(function (result) {
+          if (!result || !active.current) return;
+          setUnbindAccount(null); setUnbindAck(false);
+          if (result.revokeFailed) setNotice(t('accounts.revokeFailed'));
+          load();
+        });
+      }
+      function handleUnbind(account) { setUnbindAck(false); setUnbindAccount(account); }
+      function openName(kind, account) {
+        setName(account ? account.displayName || '' : ''); setDialog({ kind: kind, account: account });
+      }
 
       // 格式化时间戳
       function fmtTime(ms) {
         if (!ms) return '—';
         var d = new Date(ms);
+        if (!Number.isFinite(d.getTime())) return '—';
         return new Intl.DateTimeFormat(languageRuntime.locale(), { year: 'numeric', month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' }).format(d);
       }
       function fmtCountdown(ms) {
@@ -926,98 +978,145 @@ module.exports = {
         ]),
       ]);
 
-      // 三态：未绑定（中性引导）/ 已连接（绿）/ 需要注意（红，绑定还在但状态异常）。
-      // 未绑定绝不显示红字——那不是错误，是正常起点。
-      var bound = !!(status && status.bound);
-      var errorMsg = status ? errorText(status.error) : '';
-      var needsAttention = bound && !!errorMsg;
-      var bindLabel = authorizing ? t('ui.openingBrowser') : t('ui.bind');
-
-      var accountDesc = null;
-      if (status && bound && status.account) {
-        var parts = [];
-        if (status.account.email) parts.push(status.account.email);
-        if (status.account.plan) parts.push(t('ui.accountPlan', { plan: status.account.plan }));
-        accountDesc = parts.length > 0 ? parts.join(' · ') : t('ui.accountUnavailable');
+      var accounts = entries(status);
+      var oauthBusy = !!oauthAccount || accounts.some(function (account) { return account.oauthInFlight; });
+      function accountName(account) { return account.displayName || account.routeLabel || account.id; }
+      function isDefault(account) { return status && status.defaultAccountId ? account.id === status.defaultAccountId : !!account.isDefault; }
+      function maskedEmail(email) {
+        if (!email) return t('ui.accountUnavailable');
+        var value = String(email), at = value.lastIndexOf('@');
+        return at > 0 && !/[＊*•…]/.test(value.slice(0, at)) ? value.slice(0, 1) + '***' + value.slice(at) : value;
       }
-
-      // 卡 1「账号与绑定」：一级卡头的说明位放动态摘要（当前状态一句话 + 账号信息），
-      // 正文行只补细节与动作，绝不复述卡头已经说过的结论。
-      // 「读不到状态」是 RPC 失败的合成状态（loadFailed 标记），不是绑定生命周期的一环。
-      var bindingHeadDesc = !status
-        ? t('ui.loading')
-        : status.loadFailed
-          ? t('ui.loadFailed')
-          : !bound
-            ? t('ui.statusUnbound')
-            : [needsAttention ? t('ui.needsAttention') : t('ui.connected')].concat(accountDesc ? [accountDesc] : []).join(' · ');
-
-      // 状态胶囊已经写了「已连接 / 需要注意」，出错时红字说明跟在状态行说明位，都不再复述。
-      var statusDesc = !bound
-        ? null
-        : needsAttention
-          ? null
-          : (status && status.expiresAt
-            ? t('ui.statusExpires', { time: fmtTime(status.expiresAt), left: fmtCountdown(status.expiresAt - Date.now()) })
-            : null);
-
-      // 状态胶囊跟账号行走（状态属于账号）；使用状态行右侧只放动作按钮，同一屏不重复结论。
-      var statusControls = !bound
-        ? [cgptButton({ key: 'auth', onClick: handleAuthorize, disabled: authorizing, children: bindLabel })]
-        : [
-          cgptButton({ key: 'reauth', onClick: handleAuthorize, disabled: authorizing, children: authorizing ? t('ui.openingBrowser') : t('ui.rebind') }),
-          cgptButton({ key: 'unbind', className: 'cgpt-btn--danger', onClick: handleUnbind, children: t('ui.unbind') }),
-        ];
-
-      var bindingRows = [];
-      if (status && accountDesc) {
-        bindingRows.push(hList('div', { className: 'cgpt-row', key: 'account' }, [
-          hList('div', { className: 'cgpt-rowText' }, [
-            h('div', { className: 'cgpt-rowTitle' }, t('ui.account')),
-            h('div', { className: 'cgpt-rowDesc' }, accountDesc),
+      function metadata(key, label, value) { return h('div', { key: key }, h('dt', null, label), h('dd', null, value)); }
+      function details(account) {
+        return hList('dl', { className: 'cgpt-accountMeta' }, [
+          metadata('id', t('accounts.accountId'), account.id),
+          metadata('route', t('accounts.route'), account.routeLabel || account.providerId || '—'),
+          metadata('provider', t('accounts.provider'), account.providerId || '—'),
+          metadata('configured', t('accounts.routeStatus'), t(account.routeConfigured ? 'accounts.configured' : 'accounts.notConfigured')),
+          metadata('sync', t('accounts.lastSync'), fmtTime(account.lastSyncAt)),
+        ]);
+      }
+      function renewal(account) {
+        var value = account.renew;
+        var state = typeof value === 'string' ? value : value && (value.state || value.status);
+        if (!account.bound) return t('accounts.renewUnbound');
+        if (account.oauthInFlight) return t('accounts.authorizing');
+        if (state === 'failed' || state === 'terminal' || value && value.error) return t('accounts.renewFailed');
+        if (state === 'pending' || state === 'refreshing' || value && value.inFlight) return t('accounts.renewing');
+        var next = value && (value.nextAttemptAt || value.nextAt);
+        if (next) return t('accounts.renewNext', { time: fmtTime(next) });
+        return t('accounts.renewAutomatic');
+      }
+      function accountCard(account) {
+        var label = accountName(account), busy = !!pending[account.id];
+        var problem = errorText(account.error);
+        var canRetry = account.bound && (account.paused || account.error && account.error.kind === 'upstream');
+        var stateText = account.oauthInFlight || oauthAccount === account.id ? t('accounts.authorizing')
+          : !account.bound ? t('ui.statusUnbound') : account.paused ? t('accounts.paused') : (!account.ok || problem) ? t('ui.needsAttention') : t('ui.connected');
+        var models = (Array.isArray(account.models) ? account.models : []).map(function (model) {
+          return typeof model === 'string' ? { value: model, label: model } : { value: model.id || model.model, label: model.name || model.displayName || model.id || model.model };
+        }).filter(function (model) { return typeof model.value === 'string' && model.value; });
+        var selected = account.defaultModel || account.selectedModel || '';
+        if (selected && typeof selected === 'object') selected = selected.id || selected.model || '';
+        if (selected && !models.some(function (model) { return model.value === selected; })) models.unshift({ value: selected, label: selected });
+        var options = [{ value: '', label: t('accounts.chooseModel') }].concat(models);
+        return hList('article', { className: 'cgpt-account', 'data-account-id': account.id, 'aria-label': label, key: account.id }, [
+          hList('div', { className: 'cgpt-accountHead' }, [
+            h('h3', { className: 'cgpt-accountName' }, label),
+            isDefault(account) ? cgptPill({ tone: 'success', children: t('accounts.defaultBadge') }) : null,
           ]),
-          h('div', { className: 'cgpt-controls' }, cgptPill({
-            key: 'account-pill',
-            tone: needsAttention ? 'danger' : 'success',
-            children: needsAttention ? t('ui.needsAttention') : t('ui.connected'),
-          })),
-        ]));
+          h('p', { className: 'cgpt-cardDesc' }, maskedEmail(account.account && account.account.email)),
+          hList('div', { className: 'cgpt-accountBadges' }, [
+            cgptPill({ tone: account.ok && account.bound && !account.paused ? 'success' : problem || account.bound ? 'danger' : 'neutral', children: stateText }),
+            account.account && account.account.plan ? h('span', { className: 'cgpt-note' }, t('ui.accountPlan', { plan: account.account.plan })) : null,
+            h('span', { className: 'cgpt-note' }, t('accounts.modelCount', { n: Number.isFinite(account.modelCount) ? account.modelCount : models.length })),
+          ]),
+          hList('dl', { className: 'cgpt-accountMeta' }, [
+            metadata('expiry', t('accounts.expires'), fmtTime(account.expiresAt)),
+            metadata('renewal', t('accounts.renewal'), renewal(account)),
+          ]),
+          problem ? h('p', { className: 'cgpt-alert cgpt-alert--error', role: 'alert' }, problem) : null,
+          account.paused ? h('p', { className: 'cgpt-note' }, t('accounts.pauseHint')) : null,
+          hList('div', { className: 'cgpt-accountModel' }, [
+            h('label', { htmlFor: 'cgpt-model-' + account.id }, t('accounts.defaultModel')),
+            h(cgptSelect, { id: 'cgpt-model-' + account.id, label: t('accounts.defaultModel') + ' · ' + label,
+              value: selected, options: options, disabled: busy || !account.bound || !models.length,
+              onChange: function (model) { if (model) change('setAccountDefaultModel', { accountId: account.id, model: model }, account.id); } }),
+          ]),
+          hList('div', { className: 'cgpt-accountActions' }, [
+            canRetry ? cgptButton({ key: 'retry:' + account.id, ariaLabel: t('accounts.retryAccount') + ' · ' + label, disabled: busy || account.oauthInFlight || oauthAccount === account.id,
+              onClick: function () { change('retryAccount', { accountId: account.id }, account.id); }, children: t('accounts.retryAccount') }) : null,
+            !isDefault(account) ? cgptButton({ key: 'default:' + account.id, ariaLabel: t('accounts.makeDefault') + ' · ' + label, disabled: busy || !account.bound,
+              onClick: function () { change('setDefaultAccount', { accountId: account.id }, account.id); }, children: t('accounts.makeDefault') }) : null,
+            cgptButton({ key: 'reauth:' + account.id, ariaLabel: t('ui.rebind') + ' · ' + label, disabled: busy || oauthBusy,
+              onClick: function () { authorize(account.id); }, children: t('ui.rebind') }),
+            cgptButton({ key: 'rename:' + account.id, ariaLabel: t('accounts.rename') + ' · ' + label, disabled: busy,
+              onClick: function () { openName('rename', account); }, children: t('accounts.rename') }),
+            cgptButton({ key: 'details:' + account.id, ariaLabel: t('accounts.details') + ' · ' + label,
+              onClick: function () { setDialog({ kind: 'details', account: account }); }, children: t('accounts.details') }),
+            cgptButton({ key: 'unbind:' + account.id, ariaLabel: t('ui.unbind') + ' · ' + label, className: 'cgpt-btn--danger', disabled: busy || account.oauthInFlight || oauthAccount === account.id,
+              onClick: function () { handleUnbind(account); }, children: t('ui.unbind') }),
+          ]),
+        ]);
       }
-      // 红字只说清楚出了什么事：动手的按钮在同行右侧，同屏不再放第二个同样的按钮。
-      bindingRows.push(hList('div', { className: 'cgpt-row', key: 'status' }, [
-        hList('div', { className: 'cgpt-rowText' }, [
-          h('div', { className: 'cgpt-rowTitle' }, t('ui.status')),
-          needsAttention
-            ? h('div', { className: 'cgpt-alert cgpt-alert--error', role: 'alert' }, h('span', { className: 'cgpt-alertText' }, errorMsg))
-            : (statusDesc ? h('div', { className: 'cgpt-rowDesc' }, statusDesc) : null),
+      var defaultAccount = accounts.find(isDefault);
+      var bindingHeadDesc = !status ? (failure || t('ui.loading')) : t('accounts.defaultSummary', { name: defaultAccount ? accountName(defaultAccount) : t('accounts.none') });
+      var counts = status && status.counts || {
+        total: accounts.length,
+        connected: accounts.filter(function (account) { return account.bound; }).length,
+        healthy: accounts.filter(function (account) { return account.bound && account.ok; }).length,
+        attention: accounts.filter(function (account) { return account.error || account.bound && !account.ok; }).length,
+      };
+      var bindingCard = hList('section', { className: 'cgpt-card', 'aria-labelledby': 'cgpt-binding-title', key: 'binding-card', 'aria-busy': !status && !failure }, [
+        hList('div', { className: 'cgpt-accountToolbar' }, [
+          hList('div', { className: 'cgpt-cardHead' }, [
+            h('span', { id: 'cgpt-binding-title', className: 'cgpt-cardTitle', role: 'heading', 'aria-level': 2 }, t('ui.bindingCardTitle')),
+            h('div', { className: 'cgpt-cardDesc' }, bindingHeadDesc),
+          ]),
+          status ? cgptButton({ key: 'add-account', ariaLabel: t('accounts.add'), disabled: oauthBusy || !!pending.__add,
+            onClick: function () { openName('add'); }, children: t('accounts.add') }) : null,
         ]),
-        hList('div', { className: 'cgpt-controls' }, statusControls),
-      ]));
-      // 加载中时账号卡只渲染卡头（说明位 = 加载中），状态未知就不假装有正文。
-      var bindingCard = hList('section', { className: 'cgpt-card', 'aria-labelledby': 'cgpt-binding-title', key: 'binding-card' }, [
-        hList('div', { className: 'cgpt-cardHead' }, [
-          h('span', { id: 'cgpt-binding-title', className: 'cgpt-cardTitle', role: 'heading', 'aria-level': 2 }, t('ui.bindingCardTitle')),
-          h('div', { className: 'cgpt-cardDesc' }, bindingHeadDesc),
-        ]),
-        status ? hList('div', { className: 'cgpt-body' }, [
-          hList('div', { className: 'cgpt-rows' }, bindingRows),
-          note,
-        ]) : null,
+        status ? hList('dl', { className: 'cgpt-overview', 'aria-label': t('accounts.overview') }, ['total', 'connected', 'healthy', 'attention'].map(function (key) {
+          return h('div', { className: 'cgpt-stat', key: key }, h('dt', null, t('accounts.' + key)), h('dd', null, counts[key] || 0));
+        })) : null,
+        failure ? h('div', { className: 'cgpt-alert cgpt-alert--error', role: 'alert' }, failure,
+          cgptButton({ key: 'retry-accounts', onClick: load, children: t('accounts.retry') })) : null,
+        notice ? h('p', { className: 'cgpt-note', role: 'status' }, notice) : null,
+        status && !accounts.length ? h('p', { className: 'cgpt-cardDesc' }, t('accounts.empty')) : null,
+        status ? hList('div', { className: 'cgpt-accountGrid' }, accounts.map(accountCard)) : null,
+        h('p', { className: 'cgpt-note' }, t('accounts.modelHint')),
+        note,
       ]);
-
-      var unbindDialog = unbindOpen && NativeRiskConfirmation ? h(NativeRiskConfirmation, {
-        open: true,
-        title: t('ui.unbindConfirmTitle'),
-        description: t('ui.unbindConfirm'),
-        acknowledgeLabel: t('ui.acknowledgeLabel'),
-        cancelLabel: t('ui.dialogCancel'),
-        closeLabel: t('ui.dialogCancel'),
-        confirmLabel: t('ui.dialogConfirm'),
-        acknowledged: unbindAck,
-        onAcknowledgedChange: setUnbindAck,
-        onCancel: function () { setUnbindOpen(false); },
-        onConfirm: function () { setUnbindOpen(false); runUnbind(); },
-      }) : null;
+      function modal(title, body, controls, onClose) {
+        return h('div', { className: 'cgpt-modalBackdrop', onClick: function (event) { if (event.target === event.currentTarget) onClose(); } },
+          hList('div', { className: 'cgpt-dialog', role: 'dialog', 'aria-modal': true, 'aria-label': title, onKeyDown: function (event) { if (event.key === 'Escape') { event.stopPropagation(); onClose(); } } }, [
+            h('h3', null, title), body, hList('div', { className: 'cgpt-dialogActions' }, controls),
+          ]));
+      }
+      var nameDialog = dialog && dialog.kind !== 'details' ? modal(t(dialog.kind === 'add' ? 'accounts.add' : 'accounts.rename'),
+        h('label', null, t('accounts.name'), h('input', { className: 'cgpt-language', 'aria-label': t('accounts.name'), value: name, maxLength: 80, autoFocus: true,
+          onChange: function (event) { setName(event.target.value); }, onKeyDown: function (event) { if (event.key === 'Enter') { event.preventDefault(); saveName(); } } })), [
+          cgptButton({ key: 'cancel-name', onClick: function () { setDialog(null); }, children: t('ui.dialogCancel') }),
+          cgptButton({ key: 'save-name', disabled: !name.trim() || !!pending[dialog.account ? dialog.account.id : '__add'], onClick: saveName, children: t('accounts.save') }),
+        ], function () { setDialog(null); }) : null;
+      var detailsDialog = dialog && dialog.kind === 'details' ? modal(t('accounts.details') + ' · ' + accountName(dialog.account), details(dialog.account), [
+        cgptButton({ key: 'close-details', onClick: function () { setDialog(null); }, children: t('accounts.close') }),
+      ], function () { setDialog(null); }) : null;
+      var unbindDescription = unbindAccount ? t('accounts.unbindConfirm', { name: accountName(unbindAccount) }) : '';
+      var unbindDialog = !unbindAccount ? null : NativeRiskConfirmation ? h(NativeRiskConfirmation, {
+        open: true, title: t('ui.unbindConfirmTitle'), description: unbindDescription,
+        acknowledgeLabel: t('ui.acknowledgeLabel'), cancelLabel: t('ui.dialogCancel'), closeLabel: t('ui.dialogCancel'), confirmLabel: t('ui.dialogConfirm'),
+        acknowledged: unbindAck, onAcknowledgedChange: setUnbindAck, disabled: !!pending[unbindAccount.id],
+        onCancel: function () { if (!pending[unbindAccount.id]) setUnbindAccount(null); }, onConfirm: runUnbind,
+      }) : modal(t('ui.unbindConfirmTitle'), hList('div', { className: 'cgpt-body' }, [
+        h('p', null, unbindDescription),
+        h('label', { className: 'cgpt-ack' }, h('input', { type: 'checkbox', autoFocus: true, checked: unbindAck, 'aria-label': t('ui.acknowledgeLabel'),
+          onChange: function (event) { setUnbindAck(event.target.checked); } }), t('ui.acknowledgeLabel')),
+      ]), [
+        cgptButton({ key: 'cancel-unbind', disabled: !!pending[unbindAccount.id], onClick: function () { setUnbindAccount(null); }, children: t('ui.dialogCancel') }),
+        cgptButton({ key: 'confirm-unbind', className: 'cgpt-btn--danger', disabled: !unbindAck || !!pending[unbindAccount.id], onClick: runUnbind, children: t('ui.dialogConfirm') }),
+      ], function () { if (!pending[unbindAccount.id]) setUnbindAccount(null); });
       var toastNode = toast && NativeToast ? h(NativeToast, {
         key: toast.id,
         text: toast.text,
@@ -1030,6 +1129,8 @@ module.exports = {
         languageCard,
         h(SubscriptionUpdates),
         unbindDialog,
+        nameDialog,
+        detailsDialog,
         toastNode,
       ]);
     }

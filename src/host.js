@@ -1,7 +1,7 @@
 // dsh-chatgpt-sub — host half（静态 bundle 形态）
 // 业务：Sign in with ChatGPT（官方 SIWC）授权 + 令牌看护 + chatgpt-siwc 路由注册。
 // 独立插件：绑定/令牌/路由；dsh-bottom-info-bar 只读会话记录显示账号与额度状态。
-import { chmodSync, existsSync, mkdirSync, readFileSync, realpathSync, renameSync, unlinkSync, writeFileSync } from 'node:fs'
+import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, renameSync, unlinkSync, writeFileSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { dirname, join, sep } from 'node:path'
 import { createHash, randomBytes, randomUUID } from 'node:crypto'
@@ -15,13 +15,20 @@ import {
   API_ORIGIN, APP_NAME_HINT, CALLBACK_PATH, DYNAMIC_CLIENT_ID,
   accountFromIdToken, buildAuthorizeUrl, createPkcePair, exchangeAuthorizationCode,
   hasPlanUsage, maskEmail, newState, parseCallbackParams, parseModelList, sanitizeInputModalities,
-  refreshTokens, revokeRefreshToken, verifyIdToken,
+  refreshTokens, revokeRefreshToken, verifyIdToken, verifyHistoricalIdToken,
 } from './siwc.js'
 import { classifyHttpFailure, classifyNetworkError } from './network.js'
 import { readRequestBody } from './http-body.js'
 import { startResponsesProxy } from './proxy.js'
 import { keepCodexQuota } from './codex-quota.js'
 import { createOutboundProxy } from './outbound-proxy.js'
+import { atomicWriteJson, backupFile, createSessionStore, readJsonState, storageError } from './account-storage.js'
+import {
+  FIRST_ACCOUNT_ID, LEGACY_BIND_FILE_NAME,
+  accountNames, createAccountIndex, dropAccountEntry, findAccountEntry, isAccountId,
+  newAccountId, normalizeAccountIndex, normalizeDisplayName, planSingleAccountMigration,
+  removeFileQuietly, routeDisplayName, setDefaultAccountEntry, upsertAccountEntry,
+} from './accounts.js'
 
 // ---------- 出站失败 → 用户可见的错误码 ----------
 //
@@ -152,12 +159,15 @@ const OLD_BIND_FILE = process.env.DSH_CHATGPT_OLD_BIND_FILE || join(DATA_DIR, 'c
 const HOST_ID_FILE = join(DATA_DIR, 'host-id')
 const CODEX_AUTH_FILE = process.env.DSH_CHATGPT_AUTH || join(homedir(), '.codex', 'auth.json')
 const SESSION_FILE = join(DATA_DIR, 'siwc-session.json')
+const ACCOUNT_INDEX_FILE = join(DATA_DIR, 'accounts.json')
 
-const PROVIDER_ID = 'chatgpt-siwc'
-const PROVIDER_DISPLAY = 'ChatGPT'
-const TOKEN_REF = 'CHATGPT_SIWC_TOKEN'
-const SESSION_KEY = 'chatgpt-sub/session'
+// 多账号命名：第一个账号沿用旧名字（provider / token ref / record key / 两个文件），
+// 因此单账号时代的登录、路由、用户改过的模型设置全部原地有效，不需要重新授权。
+const ACCOUNT_PATHS = { dataDir: DATA_DIR, legacyBindFile: BIND_FILE, legacySessionFile: SESSION_FILE }
+const FIRST_NAMES = accountNames(FIRST_ACCOUNT_ID, ACCOUNT_PATHS)
+
 const OLD_TOKEN_REF = 'OPENAI_CODEX_API_KEY'
+const PROVIDER_DISPLAY = 'ChatGPT'
 const OLD_PROVIDER_ID = 'openai-codex'
 
 const OAUTH_CALLBACK_TIMEOUT_MS = Number(process.env.DSH_CHATGPT_OAUTH_TIMEOUT_MS) > 0
@@ -197,12 +207,16 @@ function settingsServiceReady(settings) {
   return typeof settings.describe === 'function' || typeof settings.get === 'function'
 }
 
-function readBindFlag() {
-  let raw = null
-  try { raw = readFileSync(BIND_FILE, 'utf8') } catch (err) { return { ok: false, bound: false } }
+function readBindFlagAt(names) {
+  const target = names && names.bindFile ? names.bindFile : BIND_FILE
+  const result = readJsonState(target, [1, 2])
+  if (result.status === 'missing') return { ok: false, bound: false, missing: true }
+  if (result.status !== 'ok') {
+    backupFile(target)
+    return { ok: false, bound: true, corrupt: true, storageCode: result.status === 'unsupported' ? 'storage.version' : 'storage.corrupt' }
+  }
   try {
-    const data = JSON.parse(raw)
-    if (!data || typeof data !== 'object' || Array.isArray(data)) return { ok: false, bound: false }
+    const data = result.value
     return {
       ok: true,
       bound: data.bound === true,
@@ -213,24 +227,26 @@ function readBindFlag() {
       credentialManaged: data.credentialManaged === true,
       clientId: typeof data.clientId === 'string' && data.clientId.length > 0 ? data.clientId : null,
       hostId: typeof data.hostId === 'string' && data.hostId.length > 0 ? data.hostId : null,
+      issuer: typeof data.issuer === 'string' && data.issuer.length > 0 ? data.issuer : null,
+      subject: typeof data.subject === 'string' && data.subject.length > 0 ? data.subject : null,
+      displayName: normalizeDisplayName(data.displayName),
+      defaultModel: typeof data.defaultModel === 'string' ? data.defaultModel : null,
+      removed: data.removed === true,
+      authStatus: typeof data.authStatus === 'string' ? data.authStatus : null,
       email: typeof data.email === 'string' && data.email.length > 0 ? data.email : null,
       plan: typeof data.plan === 'string' && data.plan.length > 0 ? data.plan : null,
       modelCatalogVersion: data.modelCatalogVersion,
       models: Array.isArray(data.models) ? data.models.filter(function (m) { return m && typeof m.id === 'string' }) : [],
     }
   } catch (err) {
-    return { ok: false, bound: false }
+    return { ok: false, bound: true, corrupt: true, storageCode: 'storage.corrupt' }
   }
 }
 
-function writeBindFlag(data) {
+function writeBindFlagAt(names, data) {
+  const target = names && names.bindFile ? names.bindFile : BIND_FILE
   const payload = Object.assign({ version: 2, bound: true, boundAt: new Date().toISOString() }, data || {})
-  const tmp = BIND_FILE + '.tmp'
-  mkdirSync(dirname(BIND_FILE), { recursive: true, mode: 0o700 })
-  writeFileSync(tmp, JSON.stringify(payload, null, 2) + '\n', { mode: 0o600 })
-  chmodSync(tmp, 0o600)
-  renameSync(tmp, BIND_FILE)
-  chmodSync(BIND_FILE, 0o600)
+  atomicWriteJson(target, payload)
   return payload
 }
 
@@ -261,6 +277,7 @@ function parseSession(record) {
     version: 1,
     clientId: payload.clientId,
     hostId: typeof payload.hostId === 'string' ? payload.hostId : null,
+    issuer: typeof payload.issuer === 'string' ? payload.issuer : null,
     subject: typeof payload.subject === 'string' ? payload.subject : null,
     email: typeof payload.email === 'string' ? payload.email : null,
     plan: typeof payload.plan === 'string' ? payload.plan : null,
@@ -279,21 +296,9 @@ function sessionToRecord(session) {
   return { kind: 'grant', payload: JSON.parse(JSON.stringify(session)) }
 }
 
-function readSessionFile() {
-  try { return parseSession({ kind: 'grant', payload: JSON.parse(readFileSync(SESSION_FILE, 'utf8')) }) } catch (err) { return null }
-}
-
-function writeSessionFile(session) {
-  mkdirSync(DATA_DIR, { recursive: true, mode: 0o700 })
-  const tmp = SESSION_FILE + '.tmp'
-  writeFileSync(tmp, JSON.stringify(session, null, 2) + '\n', { mode: 0o600 })
-  chmodSync(tmp, 0o600)
-  renameSync(tmp, SESSION_FILE)
-  chmodSync(SESSION_FILE, 0o600)
-}
-
-function deleteSessionFile() {
-  try { unlinkSync(SESSION_FILE) } catch (err) { if (!err || err.code !== 'ENOENT') throw err }
+function readSessionFileAt(names) {
+  const target = names && names.sessionFile ? names.sessionFile : SESSION_FILE
+  try { return parseSession({ kind: 'grant', payload: JSON.parse(readFileSync(target, 'utf8')) }) } catch (err) { return null }
 }
 
 function planDisplayName(plan) {
@@ -376,7 +381,7 @@ export function routeValue(baseUrl, models, existingModels, previousModels) {
     displayName: PROVIDER_DISPLAY,
     api: 'openai-responses',
     baseURL: baseUrl,
-    apiKeyEnv: TOKEN_REF,
+    apiKeyEnv: FIRST_NAMES.tokenRef,
     models: models.map(function (model) {
       const configured = existingModels.find(entry => entry.id === model.id)
       const previous = previousModels.find(entry => entry.id === model.id)
@@ -479,19 +484,16 @@ export default {
     mkdirSync(DATA_DIR, { recursive: true, mode: 0o700 })
     chmodSync(DATA_DIR, 0o700)
 
-    const state = { ok: false, lastSyncAt: null, expiresAt: null, error: null, routeConfigured: false }
-    let oauthInFlight = false
-    let oauthLastError = null
-    let migrationNotice = null
-    let defaultModelWarning = null
-    let syncInFlight = null
-    let tokenInjected = null
-    let modelsCache = []
-    const tokenRef = { value: null, previous: null, previousAt: 0 }
-    let proxy = null
-    let proxyStarting = null
-    let quotaKeepInFlight = null
-
+    // ========================================================================
+    // 账号层
+    // ========================================================================
+    // 单账号时代的全部名字（provider / token ref / session record / 两个后备
+    // 文件）都归 acct-1，映射规则集中在 src/accounts.js。因此升级之后老账号的
+    // 路由、凭据、会话记录原地有效：既不用重新登录，也不用改 DSH 设置。
+    //
+    // 每个账号一个控制器，控制器自带 state / 令牌引用 / 模型缓存 / 本地代理 /
+    // 续期锁 / 授权锁。这里没有「当前账号」这种可变全局量 —— 任何需要账号身份
+    // 的地方都必须显式拿控制器，串号在结构上就做不到。
     const credentials = function () { return ctx.credentials || ctx.get('credentials') }
     const settings = function () { return ctx.settings || ctx.get('settings') }
 
@@ -500,104 +502,1268 @@ export default {
       return !!service && typeof service.readRecord === 'function' && typeof service.modifyRecord === 'function'
     }
 
-    async function readSession() {
+    let accountIndex = createAccountIndex()
+    const controllers = new Map()
+    let migrationNotice = null
+    let indexReadOnly = false
+    let quotaKeepInFlight = null
+
+    function readAccountIndex() {
+      const result = readJsonState(ACCOUNT_INDEX_FILE, [1])
+      if (result.status === 'corrupt' || result.status === 'unsupported') backupFile(ACCOUNT_INDEX_FILE)
+      indexReadOnly = result.status === 'unsupported'
+      if (indexReadOnly) migrationNotice = { kind: 'storage', code: 'storage.version', message: '账号索引版本较新，已隔离保留，请使用匹配版本' }
+      const normalized = normalizeAccountIndex(result.status === 'ok' ? result.value : undefined)
+      if (normalized.repaired && result.status === 'ok') backupFile(ACCOUNT_INDEX_FILE)
+      accountIndex = normalized.index
+      return accountIndex
+    }
+
+    // 索引是原子写的：写坏了下次启动还能从各账号的 bind 文件重建。
+    // 反过来不成立 —— bind 文件丢了就真的没有这个账号了，所以索引永远只是
+    // 「用户改过的展示名 + 默认账号」的副本，不是账号存在性的唯一凭据。
+    function writeAccountIndex(next) {
+      if (indexReadOnly) throw storageError('storage.version')
+      atomicWriteJson(ACCOUNT_INDEX_FILE, next)
+      accountIndex = next
+    }
+
+    // 账号存在性以 bind 文件为准：索引条目 + 磁盘上的 bind 文件取并集。
+    // 索引被截断/写坏时，bind 文件仍能把账号一个不少地找回来。
+    // 注意 acct-1 的 bind 文件路径可能被 DSH_CHATGPT_BIND_FILE 改过，
+    // 所以它单独按名字查，而不是只靠目录里扫文件名。
+    function scanAccountIds() {
+      const ids = new Set()
+      for (const entry of accountIndex.accounts) ids.add(entry.id)
+      if (existsSync(FIRST_NAMES.bindFile) || existsSync(FIRST_NAMES.sessionFile)) ids.add(FIRST_ACCOUNT_ID)
+      let files = []
+      try { files = readdirSync(DATA_DIR) } catch (err) { files = [] }
+      for (const name of files) {
+        if (name === LEGACY_BIND_FILE_NAME) { ids.add(FIRST_ACCOUNT_ID); continue }
+        const matched = /^siwc-(?:bind|session)-([0-9]{1,6})\.json$/.exec(name)
+        if (matched) ids.add('acct-' + matched[1])
+      }
+      return Array.from(ids)
+    }
+
+    function ensureController(accountId, options) {
+      const existing = controllers.get(accountId)
+      if (existing) return existing
+      const names = accountNames(accountId, ACCOUNT_PATHS)
+      const controller = createController(accountId, names, options || {})
+      controllers.set(accountId, controller)
+      return controller
+    }
+
+    function anyOAuthInFlight() {
+      for (const controller of controllers.values()) if (controller.oauthInFlight()) return true
+      return false
+    }
+
+    function listAccountEntries() {
+      return Array.from(controllers.values()).map(function (controller) { return controller.statusEntry() })
+    }
+
+    function statusPayload() {
+      const entries = listAccountEntries()
+      const primary = controllers.get(accountIndex.defaultAccountId) || controllers.get(FIRST_ACCOUNT_ID) || controllers.values().next().value || null
+      const base = primary ? primary.statusEntry() : {
+        ok: false,
+        bound: false,
+        oauthInFlight: false,
+        expiresAt: null,
+        lastSyncAt: null,
+        error: migrationNotice || { kind: 'unbound', code: 'state.unbound', message: '还没有绑定 ChatGPT 账号' },
+        routeConfigured: false,
+        account: null,
+      }
+      let healthy = 0
+      let attention = 0
+      for (const entry of entries) {
+        if (!entry.bound) continue
+        if (entry.ok) healthy += 1
+        else attention += 1
+      }
+      return Object.assign({}, base, {
+        oauthInFlight: anyOAuthInFlight(),
+        accounts: entries,
+        defaultAccountId: accountIndex.defaultAccountId,
+        counts: { total: entries.length, connected: entries.filter(function (e) { return e.bound }).length, healthy: healthy, attention: attention },
+      })
+    }
+
+    async function syncAll() {
+      const jobs = []
+      for (const controller of controllers.values()) jobs.push(controller.sync())
+      await Promise.all(jobs)
+    }
+
+    // 启动对账：先把索引读进来，再把磁盘上能找到的账号逐个挂上控制器，
+    // 最后清掉索引里已经没有绑定依据的条目。
+    async function reconcileAccounts() {
+      readAccountIndex()
+      if (indexReadOnly) return
+      let next = accountIndex
+      let changed = false
+      const ids = new Set(scanAccountIds())
+      // listRecords has exactly two-part keys: chatgpt-sub/session[-N].
       const service = credentials()
-      if (hasRecordApi()) {
-        try { return parseSession(await service.readRecord(SESSION_KEY)) } catch (err) { return null }
+      if (service && typeof service.listRecords === 'function') {
+        try {
+          const records = await service.listRecords('chatgpt-sub')
+          for (const item of Array.isArray(records) ? records : []) {
+            const key = typeof item === 'string' ? item : item?.key || item?.id
+            const match = /^chatgpt-sub\/session(?:-([0-9]{1,6}))?$/.exec(key || '')
+            if (match) ids.add(match[1] ? 'acct-' + match[1] : FIRST_ACCOUNT_ID)
+          }
+        } catch { /* Existing files remain authoritative recovery evidence. */ }
       }
-      return readSessionFile()
+      if (hasRecordApi()) { try { if (await service.readRecord(FIRST_NAMES.sessionKey) != null) ids.add(FIRST_ACCOUNT_ID) } catch { } }
+      for (const accountId of ids) {
+        if (!isAccountId(accountId)) continue
+        const names = accountNames(accountId, ACCOUNT_PATHS)
+        let value = readBindFlagAt(names)
+        next.nextAccountNumber = Math.max(next.nextAccountNumber, Number(names.suffix) + 1)
+        if (value.removed) {
+          if (!next.retiredAccountIds.includes(accountId)) { next.retiredAccountIds.push(accountId); changed = true }
+          if (findAccountEntry(next, accountId)) { next = dropAccountEntry(next, accountId); changed = true }
+          continue
+        }
+        if (value.missing) {
+          try {
+            const session = await createSessionStore({ names, credentials, parseSession }).read()
+            if (session) value = writeBindFlagAt(names, { ...session, accessToken: undefined, refreshToken: undefined, idToken: undefined, scopes: undefined, version: 2, bound: true, models: [] })
+          } catch { value = { bound: true, corrupt: true } }
+        }
+        if (value.bound || value.corrupt || findAccountEntry(next, accountId)) {
+          if (!findAccountEntry(next, accountId)) { next = upsertAccountEntry(next, accountId, { displayName: value.displayName }); changed = true }
+          ensureController(accountId, {})
+        }
+      }
+      if (changed) writeAccountIndex(next)
     }
 
-    async function saveSession(session) {
-      if (hasRecordApi()) {
-        await credentials().modifyRecord(SESSION_KEY, function () { return sessionToRecord(session) })
-      } else {
-        writeSessionFile(session)
+    // 旧单账号 → 多账号：acct-1 的一切名字都没变，所以「迁移」只是把它
+    // 登记进索引并认成默认账号。没有数据搬移，也就没有搬移失败的风险。
+    function planLegacyMigration() {
+      const legacyFlag = readBindFlagAt(FIRST_NAMES)
+      const plan = planSingleAccountMigration({ flag: legacyFlag, session: null })
+      if (!plan.needed) return null
+      if (!findAccountEntry(accountIndex, FIRST_ACCOUNT_ID)) {
+        writeAccountIndex(upsertAccountEntry(accountIndex, FIRST_ACCOUNT_ID, {}))
       }
+      return plan
     }
 
-    async function deleteSession() {
-      if (hasRecordApi()) {
-        try { await credentials().deleteRecord(SESSION_KEY) } catch (err) {}
-      }
-      deleteSessionFile()
-    }
-
-    function ensureProxy() {
-      if (proxy) return Promise.resolve(proxy)
-      if (proxyStarting) return proxyStarting
-      proxyStarting = startResponsesProxy({
-        // 刷新瞬间旧令牌的在途请求仍然放行：只给 2 分钟宽限，之后必须用新令牌。
-        getAccessToken: function () {
-          const accepted = tokenRef.value ? [tokenRef.value] : []
-          if (tokenRef.previous && Date.now() - tokenRef.previousAt < 2 * 60 * 1000) accepted.push(tokenRef.previous)
-          return accepted
+    // ========================================================================
+    // 单账号控制器
+    // ========================================================================
+    function createController(accountId, names, options) {
+      const fresh = !!(options && options.fresh)
+      const state = { ok: false, lastSyncAt: null, expiresAt: null, error: null, routeConfigured: false }
+      let oauthInFlight = false
+      let oauthLastError = null
+      let defaultModelWarning = null
+      let syncInFlight = null
+      let tokenInjected = null
+      let modelsCache = []
+      const tokenRef = { value: null, expiresAt: 0, previous: null, previousAt: 0, previousExpiresAt: 0 }
+      let proxy = null
+      let proxyStarting = null
+      let closed = false
+      let removed = false
+      let removing = false
+      let refreshInFlight = null
+      let nextAttemptAt = null
+      let upstreamPaused = null
+      const store = createSessionStore({ names, credentials, parseSession, isActive: () => !closed && !removed && !readBindFlagAt(names).removed,
+        verifyLegacyRotation: async function ({ candidate, historical }) {
+          const options = { clientId: historical.clientId, subject: historical.subject, issuer: historical.issuer }
+          await verifyHistoricalIdToken(historical.idToken, options, { fetch: proxyFetch })
+          await verifyIdToken(candidate.idToken, options, { fetch: proxyFetch })
+          return true
         },
-        fetch: proxyFetch,
-        log: function (message) { try { console.log('[dsh-chatgpt-sub] ' + message) } catch (err) {} },
-      }).then(function (handle) {
-        proxy = handle
-        return handle
-      }).catch(function (err) {
-        state.error = { kind: 'proxy', code: 'proxy.start-failed', message: '本地 ChatGPT 通道没起来，请重启 DSH 再试' }
-        return null
-      }).finally(function () { proxyStarting = null })
-      return proxyStarting
-    }
+      })
 
-    try {
-      if (typeof ctx.effect === 'function') {
-        ctx.effect(function () {
-          return function () { if (proxy) { try { proxy.close() } catch (err) {} } }
-        }, 'dsh-chatgpt-sub: local proxy')
-        ctx.effect(function () {
-          return function () { try { proxyRuntime.dispose() } catch (err) {} }
-        }, 'dsh-chatgpt-sub: outbound proxy')
-      }
-    } catch (err) {}
+      function logSuffix() { return '[dsh-chatgpt-sub:' + accountId + '] ' }
+      function flag() { return readBindFlagAt(names) }
+      function writeFlag(data) { return writeBindFlagAt(names, data) }
 
-    async function ensureRoute(flag, models) {
-      const service = settings()
-      if (!settingsServiceReady(service)) {
-        return { ok: false, owned: false, code: 'route.dsh-not-ready', message: 'DSH 还没准备好，稍后会自动再试一次' }
+      function entry() { return findAccountEntry(accountIndex, accountId) }
+
+      function routeName() {
+        const at = accountIndex.accounts.findIndex(function (item) { return item.id === accountId })
+        const record = entry()
+        return routeDisplayName(accountId, record ? record.displayName : null, at >= 0 ? at + 1 : 1)
       }
-      if (!proxy) return { ok: false, owned: false, code: 'route.proxy', message: '本地 ChatGPT 通道没起来，请重启 DSH 再试' }
-      try {
+
+      async function readSession() { return store.read() }
+      async function saveSession(session) { return store.save(session) }
+      async function deleteSession() { return store.delete() }
+
+      function ensureProxy() {
+        if (proxy) return Promise.resolve(proxy)
+        if (proxyStarting) return proxyStarting
+        proxyStarting = startResponsesProxy({
+          fetch: proxyFetch,
+          // 刷新瞬间旧令牌的在途请求仍然放行：只给 2 分钟宽限，之后必须用新令牌。
+          // 代理只认这个账号自己的令牌，别的账号的令牌在这里一定 401。
+          getAccessToken: function () {
+            if (closed || removed || flag().removed) return []
+            const now = Date.now()
+            const accepted = tokenRef.value && tokenRef.expiresAt > now ? [tokenRef.value] : []
+            if (tokenRef.previous && tokenRef.previousExpiresAt > now && now - tokenRef.previousAt < 2 * 60 * 1000) accepted.push(tokenRef.previous)
+            return accepted
+          },
+          getBlockedStatus: function () {
+            if (upstreamPaused?.status === 503 && Date.now() >= upstreamPaused.until) upstreamPaused = null
+            return upstreamPaused?.status || null
+          },
+          onUpstreamStatus: function (status) {
+            if (status === 429 || status === 503) {
+              upstreamPaused = { status, until: status === 429 ? null : Date.now() + 30000 }
+              state.ok = false
+              state.error = { kind: 'upstream', code: status === 429 ? 'models.http' : 'token.refresh-http', params: { status }, message: status === 429 ? '这个账号暂时受到额度限制' : '这个账号的上游暂时繁忙' }
+            }
+          },
+          log: function (message) { try { console.log(logSuffix() + message) } catch (err) {} },
+        }).then(function (handle) {
+          if (closed) { try { handle.close() } catch (err) {} return null }
+          proxy = handle
+          return handle
+        }).catch(function (err) {
+          state.error = { kind: 'proxy', code: 'proxy.start-failed', message: '本地 ChatGPT 通道没起来，请重启 DSH 再试' }
+          return null
+        }).finally(function () { proxyStarting = null })
+        return proxyStarting
+      }
+
+      function routeValue(baseUrl, models, existingModels, previousModels) {
+        return {
+          displayName: routeName(),
+          api: 'openai-responses',
+          baseURL: baseUrl,
+          apiKeyEnv: names.tokenRef,
+          models: models.map(function (model) {
+            const configured = existingModels.find(function (item) { return item.id === model.id })
+            const previous = previousModels.find(function (item) { return item.id === model.id })
+            return routeModel(model, configured, previous)
+          }),
+          defaultContextWindow: DEFAULT_CONTEXT_WINDOW,
+          defaultMaxTokens: DEFAULT_MAX_TOKENS,
+          defaultInput: ['text'],
+          transport: 'sse',
+        }
+      }
+
+      async function ensureRoute(flagValue, models) {
+        const service = settings()
+        if (!settingsServiceReady(service)) {
+          return { ok: false, owned: false, code: 'route.dsh-not-ready', message: 'DSH 还没准备好，稍后会自动再试一次' }
+        }
+        if (!proxy) return { ok: false, owned: false, code: 'route.proxy', message: '本地 ChatGPT 通道没起来，请重启 DSH 再试' }
+        try {
+          const current = readSettingsSection(service, 'llm-pi-ai')
+          const providers = current && typeof current === 'object' && current.providers && typeof current.providers === 'object' ? current.providers : {}
+          const existing = providers[names.providerId]
+          if (existing && existing.apiKeyEnv !== names.tokenRef) {
+            return { ok: false, owned: false, code: 'route.occupied', message: MSG_ROUTE_CONFLICT }
+          }
+          const value = { ...existing, ...routeValue(proxy.baseUrl, models, existing?.models || [], flagValue.models || []) }
+          for (const key of ['defaultContextWindow', 'defaultMaxTokens', 'defaultInput', 'transport']) if (existing?.[key] !== undefined) value[key] = existing[key]
+          // pi-ai 只在 provider 声明 supportsStrictMode 时，才会把 strict
+          // 标志写进发往订阅线路的工具定义。没声明时标志被省略，可选参数的
+          // 工具会被上游塞进多余的空字符串参数。默认声明支持；用户自己在
+          // 设置里写过的值优先。compat 不是对象时当作没写过，不许让一次损坏
+          // 的设置把整个路由写坏。
+          const existingCompat = existing && existing.compat && typeof existing.compat === 'object' && !Array.isArray(existing.compat)
+            ? existing.compat
+            : {}
+          value.compat = { supportsStrictMode: true, ...existingCompat }
+          if (!existing || JSON.stringify(existing) !== JSON.stringify(value)) {
+            await service.mutate('llm-pi-ai', [{ op: 'set', path: ['providers', names.providerId], value: value }])
+          }
+          return { ok: true, owned: true }
+        } catch (err) {
+          return { ok: false, owned: false, code: 'route.create-failed', message: 'ChatGPT 通道没建起来，稍后会自动再试一次' }
+        }
+      }
+
+      async function removeOwnedRoute(flagValue) {
+        // 未绑定时也要清掉残留路由：上次绑定可能在写 bind flag 前就崩了。
+        if (flagValue && flagValue.bound === true && flagValue.routeOwned !== true) return
+        const service = settings()
+        if (!settingsServiceReady(service)) return
         const current = readSettingsSection(service, 'llm-pi-ai')
-        const providers = current && typeof current === 'object' && current.providers && typeof current.providers === 'object' ? current.providers : {}
-        const existing = providers[PROVIDER_ID]
-        if (existing && existing.apiKeyEnv !== TOKEN_REF) {
-          return { ok: false, owned: false, code: 'route.occupied', message: MSG_ROUTE_CONFLICT }
+        const route = current && current.providers && current.providers[names.providerId]
+        if (route && route.apiKeyEnv === names.tokenRef) {
+          await service.mutate('llm-pi-ai', [{ op: 'unset', path: ['providers', names.providerId] }])
         }
-        const value = routeValue(proxy.baseUrl, models, existing?.models || [], flag.models || [])
-        // pi-ai 只在 provider 声明 supportsStrictMode 时，才会把 strict
-        // 标志写进发往订阅线路的工具定义。没声明时标志被省略，可选参数的
-        // 工具会被上游塞进多余的空字符串参数。默认声明支持；用户自己在
-        // 设置里写过的值优先。compat 不是对象时当作没写过，不许让一次损坏
-        // 的设置把整个路由写坏。
-        const existingCompat = existing && existing.compat && typeof existing.compat === 'object' && !Array.isArray(existing.compat)
-          ? existing.compat
-          : {}
-        value.compat = { supportsStrictMode: true, ...existingCompat }
-        if (!existing || JSON.stringify(existing) !== JSON.stringify(value)) {
-          await service.mutate('llm-pi-ai', [{ op: 'set', path: ['providers', PROVIDER_ID], value: value }])
+      }
+
+      async function injectToken(token, expiresAt) {
+        if (!token || closed || removed) return false
+        try {
+          await credentials().set(names.tokenRef, token)
+          tokenInjected = token
+          if (tokenRef.value && tokenRef.value !== token) {
+            tokenRef.previous = tokenRef.value
+            tokenRef.previousAt = Date.now()
+            tokenRef.previousExpiresAt = tokenRef.expiresAt
+          }
+          tokenRef.value = token
+          tokenRef.expiresAt = expiresAt || 0
+          return true
+        } catch (err) {
+          return false
         }
-        return { ok: true, owned: true }
-      } catch (err) {
-        return { ok: false, owned: false, code: 'route.create-failed', message: 'ChatGPT 通道没建起来，稍后会自动再试一次' }
+      }
+
+      async function clearToken() {
+        tokenRef.value = null
+        tokenRef.previous = null
+        tokenRef.previousAt = 0
+        try {
+          await credentials().unset(names.tokenRef)
+          tokenInjected = null
+          return true
+        } catch (err) {
+          tokenInjected = null
+          return false
+        }
+      }
+
+      async function configureDefaultModel(model) {
+        const service = ctx.get('agentDefaultModel')
+        if (!service || typeof service.currentSelection !== 'function' || typeof service.saveSelection !== 'function') {
+          return { ok: false, previous: null, code: 'default-model.dsh-not-ready', message: 'DSH 还没准备好，暂时没法把默认模型切成 ChatGPT' }
+        }
+        const current = service.currentSelection()
+        if (current && current.provider === names.providerId && current.model === model) return { ok: true, previous: null }
+        await service.saveSelection({ provider: names.providerId, model: model, reasoningEffort: current?.reasoningEffort })
+        return { ok: true, previous: current || null }
+      }
+
+      async function restoreDefaultModel(flagValue) {
+        if (!flagValue || !flagValue.defaultModelManaged || !flagValue.previousDefaultModel) return
+        const service = ctx.get('agentDefaultModel')
+        if (!service || typeof service.currentSelection !== 'function' || typeof service.saveSelection !== 'function') return
+        const current = service.currentSelection()
+        if (current && current.provider === names.providerId) await service.saveSelection(flagValue.previousDefaultModel)
+      }
+
+      // 返回形状固定为 { models, failure }。
+      // 以前这里把任何失败都吞成 null，插件页只能显示「没读到模型」，
+      // 用户分不清是地区限制、超时、DNS 还是代理端口没起。
+      async function fetchModels(accessToken) {
+        let response
+        try {
+          response = await proxyFetch(API_ORIGIN + '/models', {
+            headers: { authorization: 'Bearer ' + accessToken, accept: 'application/json' },
+            redirect: 'error',
+            signal: AbortSignal.timeout(20000),
+          })
+        } catch (err) {
+          return { models: null, failure: classifyNetworkError(err) }
+        }
+        let body = null
+        try { body = await response.json() } catch (err) { body = null }
+        if (!response.ok) return { models: null, failure: classifyHttpFailure(response.status, body) }
+        const models = parseModelList(body)
+        return { models: models.length > 0 ? models : null, failure: models.length > 0 ? null : { reason: 'empty', status: response.status } }
+      }
+
+      async function refreshSession() {
+        if (refreshInFlight) return refreshInFlight
+        refreshInFlight = performRefresh().finally(() => { refreshInFlight = null })
+        return refreshInFlight
+      }
+
+      async function performRefresh() {
+        let outcome = null
+        try {
+          await store.transact(async function (current) {
+            const now = Date.now()
+            if (!current) { outcome = { ok: false, code: 'no-session' }; return undefined }
+            if (!needsRefresh(current, now)) { outcome = { ok: true, session: current, unchanged: true }; return undefined }
+            if (!current.refreshToken) { outcome = { ok: false, code: 'no-refresh', terminal: true }; return undefined }
+            const result = await refreshTokens({ clientId: current.clientId, refreshToken: current.refreshToken }, AbortSignal.timeout(20000), proxyFetch)
+            if (!result.ok) {
+              outcome = { ok: false, code: result.error || ('http-' + result.status), terminal: terminalRefreshError(result.error), failure: result.failure || null }
+              return undefined
+            }
+            let account = null
+            if (result.tokens.idToken) {
+              try {
+                await verifyIdToken(result.tokens.idToken, { clientId: current.clientId, subject: current.subject, issuer: current.issuer || 'https://auth.openai.com' }, { fetch: proxyFetch })
+                account = accountFromIdToken(result.tokens.idToken)
+              } catch (error) {
+                outcome = { ok: false, code: 'identity-mismatch', failure: error.failure || null }
+                return undefined
+              }
+            }
+            const next = { ...current,
+              accessToken: result.tokens.accessToken,
+              refreshToken: result.tokens.refreshToken || current.refreshToken,
+              idToken: result.tokens.idToken || current.idToken,
+              expiresAt: now + result.tokens.expiresIn * 1000,
+              earliestRefreshAt: result.tokens.earliestRefreshAt ?? current.earliestRefreshAt,
+              scopes: result.tokens.scopes.length ? result.tokens.scopes : current.scopes,
+              savedAt: new Date(now).toISOString(),
+            }
+            if (account) Object.assign(next, account)
+            outcome = { ok: true, session: next }
+            return next
+          })
+        } catch (error) {
+          outcome = { ok: false, code: error.code || 'exception', terminal: false }
+        }
+        return outcome
+      }
+
+      async function syncOnce() {
+        if (closed || removed) return
+        const now = Date.now()
+        const current = flag()
+        if (current.corrupt) {
+          state.ok = false
+          state.error = { kind: 'storage', code: current.storageCode, message: '账号存储需要恢复，原数据已保留' }
+          return
+        }
+        if (!current.bound) {
+          await clearToken()
+          try { await removeOwnedRoute(current) } catch (err) {}
+          state.ok = false
+          state.lastSyncAt = now
+          state.expiresAt = null
+          state.routeConfigured = false
+          const unbound = { kind: 'unbound', code: 'state.unbound', message: '还没有绑定 ChatGPT 账号' }
+          state.error = accountId === FIRST_ACCOUNT_ID && migrationNotice ? migrationNotice : unbound
+          return
+        }
+
+        let session
+        try { session = await readSession() } catch (error) {
+          state.ok = false
+          state.lastSyncAt = now
+          state.error = { kind: 'storage', code: error.code || 'storage.read', message: '登录存储需要恢复，原登录与通道已保留' }
+          return
+        }
+        if (closed || removed) return
+        if (!session) {
+          await clearToken()
+          try { await removeOwnedRoute(current) } catch (err) {}
+          state.ok = false
+          state.lastSyncAt = now
+          state.expiresAt = null
+          state.routeConfigured = false
+          state.error = { kind: 'no-login', code: 'state.no-login', message: '找不到登录信息了，请重新绑定' }
+          return
+        }
+
+        const refreshed = await refreshSession()
+        if (closed || removed) return
+        if (!refreshed.ok) {
+          nextAttemptAt = now + 60000
+          if (refreshed.terminal) {
+            await clearToken()
+            try { await removeOwnedRoute(current) } catch (err) {}
+            writeFlag(Object.assign({}, current, { authStatus: 'needs_reauth', routeOwned: false }))
+            state.ok = false
+            state.lastSyncAt = now
+            state.expiresAt = null
+            state.routeConfigured = false
+            state.error = { kind: 'auth', code: 'token.refresh-terminal', message: '登录已失效（可能已在 ChatGPT 里断开），请重新绑定' }
+            return
+          }
+          // 非终止失败（多半是网络抖动）：旧 access token 只要还没过期就仍然可用。
+          // 以前这里直接 return，宿主重启后的首轮同步一旦撞上抖动，凭据与代理里
+          // 就一把令牌都没有，本可用的登录全线 401 到 10 分钟后的下一轮同步。
+          // 注回旧令牌不改变失败状态的报告（界面仍显示续期失败、会重试），
+          // 只是不让「续期没成」顺带把「还能用的登录」也掐掉。
+          if (session.expiresAt > now) {
+            try {
+              await injectToken(session.accessToken, session.expiresAt)
+              await ensureProxy()
+              const cached = modelsCache.length ? modelsCache : current.models || []
+              if (cached.length) { const route = await ensureRoute(current, cached); state.routeConfigured = route.ok }
+            } catch (err) {}
+          } else {
+            await clearToken()
+            try { await removeOwnedRoute(current) } catch (err) {}
+            state.routeConfigured = false
+          }
+          state.ok = false
+          state.lastSyncAt = now
+          state.expiresAt = session.planExpiresAt
+          // 续期失败的网络原因（DNS / 拒绝 / 不可达 / 超时 / HTTP）带上具体错误码，
+          // 界面才说得出到底是代理没起还是域名解析不了；认不出来才退回笼统的那一句。
+          const refreshDetail = refreshFailure(refreshed.failure)
+          state.error = {
+            kind: 'auth',
+            code: refreshed.code === 'identity-mismatch' ? 'oauth.identity-mismatch' : refreshDetail ? refreshDetail.code : 'token.refresh-failed',
+            params: refreshDetail ? refreshDetail.params : null,
+            message: '自动续期失败，稍后会自动再试一次',
+          }
+          return
+        }
+
+        const active = refreshed.session
+        nextAttemptAt = null
+        if (active.expiresAt <= Date.now()) { await clearToken(); return }
+        if (!hasPlanUsage(active.scopes)) {
+          state.ok = false
+          state.lastSyncAt = now
+          state.expiresAt = active.planExpiresAt
+          state.error = { kind: 'plan', code: 'token.plan-usage-missing', message: '这次登录没有允许使用 ChatGPT 套餐额度，请在插件页重新绑定并允许' }
+          return
+        }
+
+        if (!(await injectToken(active.accessToken, active.expiresAt))) {
+          state.ok = false
+          state.lastSyncAt = now
+          state.expiresAt = active.planExpiresAt
+          state.error = { kind: 'credentials', code: 'credentials.sync-failed', message: '登录信息同步到 DSH 失败，请重试或重新绑定' }
+          return
+        }
+
+        if (modelsCache.length === 0) modelsCache = Array.isArray(current.models) ? current.models : []
+        let modelsFetchFailure = null
+        let fetchedModels = null
+        if (modelsCache.length === 0 || current.modelCatalogVersion !== MODEL_CATALOG_VERSION) {
+          const fetched = await fetchModels(active.accessToken)
+          if (fetched.models) {
+            const latest = flag()
+            if (!latest.bound || latest.boundAt !== current.boundAt) return
+            fetchedModels = fetched.models
+          } else {
+            modelsFetchFailure = fetched.failure
+          }
+        }
+        const models = fetchedModels || modelsCache
+        if (models.length === 0) {
+          // 没读到模型就不能算同步成功：以前这里拿空数组照样写路由并置 ok，
+          // 界面显示「已连接」，实际没有任何模型可用，用户无从知道卡在哪。
+          // 按失败原因报对应的 models.* 错误码，这一轮不写路由，等下轮重试。
+          const mapped = modelsFailure(modelsFetchFailure)
+          state.ok = false
+          state.lastSyncAt = now
+          state.expiresAt = active.planExpiresAt
+          state.routeConfigured = false
+          state.error = {
+            kind: 'models',
+            code: mapped.code,
+            params: mapped.params,
+            message: '没读到这个账号可用的模型，请检查网络或代理设置后重试',
+          }
+          return
+        }
+
+        // 代理是路由的前置条件：首次同步可能早于 apply 末尾的 ensureProxy 落定，
+        // 不在这里等一手就会把「代理还在起」误报成「通道没起来」。
+        await ensureProxy()
+        const route = await ensureRoute(current, models)
+        if (!route.ok) {
+          state.ok = false
+          state.lastSyncAt = now
+          state.expiresAt = active.planExpiresAt
+          state.routeConfigured = false
+          state.error = { kind: 'route', code: route.code || 'route.unknown', message: route.message }
+          return
+        }
+
+        if (fetchedModels) {
+          const latest = flag()
+          if (!latest.bound || latest.boundAt !== current.boundAt) return
+          modelsCache = fetchedModels
+          try { writeFlag({ ...latest, models: fetchedModels, modelCatalogVersion: MODEL_CATALOG_VERSION }) } catch (err) {}
+        }
+
+        state.ok = true
+        state.lastSyncAt = now
+        state.expiresAt = active.planExpiresAt
+        state.routeConfigured = true
+        state.error = upstreamPaused ? { kind: 'upstream', code: 'models.http', params: { status: upstreamPaused.status }, message: '这个账号的请求暂时暂停，请稍后重试' } : null
+        if (upstreamPaused) state.ok = false
+
+        // 可选的额度通道：只续期本机已有的 Codex 登录文件，不创建、不参与推理。
+        // 信息栏用它查 /backend-api/wham/usage；文件不存在时模块直接返回。
+        if (!quotaKeepInFlight) {
+          quotaKeepInFlight = keepCodexQuota(CODEX_AUTH_FILE, {
+            enabled: CODEX_QUOTA_KEEP_ENABLED,
+            expectedSubject: active.subject || null,
+            fetchImpl: proxyFetch,
+            log: function (message) { try { console.warn('[dsh-chatgpt-sub] ' + message) } catch (err) {} },
+          }).catch(function () { return null }).finally(function () { quotaKeepInFlight = null })
+        }
+      }
+
+      function sync() {
+        // 授权进行中时跳过这一轮：授权会保存新 session，文件模式下同步的
+        // 续期写回若插进来，可能把刚保存的新 session 覆盖回旧的。
+        // 跳过不丢状态——授权结束后 10 分钟内的下一轮同步会接上。
+        if (oauthInFlight || removed || removing || closed) return Promise.resolve()
+        if (syncInFlight) return syncInFlight
+        syncInFlight = syncOnce().catch(function () {
+          state.ok = false
+          state.lastSyncAt = Date.now()
+          state.error = { kind: 'exception', code: 'sync.exception', message: '同步时出了点问题，稍后会自动再试一次' }
+        }).finally(function () { syncInFlight = null })
+        return syncInFlight
+      }
+
+      function deferred() {
+        let resolve = null
+        const promise = new Promise(function (res) { resolve = res })
+        return { promise: promise, resolve: resolve }
+      }
+
+      async function openOAuthBrowser(authorizeUrl) {
+        const shell = (ctx && ctx.shell) || ctx.get('shell')
+        if (!shell || typeof shell.run !== 'function') return false
+        const platform = typeof process !== 'undefined' && process.platform ? process.platform : ''
+        const openCmd = platform === 'darwin' ? 'open' : platform === 'win32' ? 'cmd /c start ""' : 'xdg-open'
+        const safeUrl = String(authorizeUrl).replace(/["$\\]/g, '\\$&')
+        const request = { command: openCmd + ' "' + safeUrl + '"' }
+        try {
+          const result = await shell.run(typeof shell.resolve === 'function' ? shell.resolve(request) : request)
+          return !result || result.exitCode === 0 || result.exitCode === undefined
+        } catch (err) {
+          return false
+        }
+      }
+
+      function startCallbackServer(expectedState, language) {
+        return new Promise(function (resolve, reject) {
+          const gate = deferred()
+          let accepted = false
+          const server = createServer(function (req, res) {
+            let url = null
+            try { url = new URL(req.url || '/', 'http://127.0.0.1') } catch (err) {
+              respondOAuthPage(res, 400, 'oauth.invalidAddress', language)
+              return
+            }
+            if (url.pathname !== CALLBACK_PATH) {
+              respondOAuthPage(res, 404, 'oauth.notFound', language)
+              return
+            }
+            if (url.searchParams.get('state') !== expectedState) {
+              respondOAuthPage(res, 400, 'oauth.invalidState', language)
+              return
+            }
+            if (accepted) {
+              respondOAuthPage(res, 409, 'oauth.invalidState', language)
+              return
+            }
+            accepted = true
+            const parsed = parseCallbackParams({
+              error: url.searchParams.get('error'),
+              code: url.searchParams.get('code'),
+              state: url.searchParams.get('state'),
+              client_id: url.searchParams.get('client_id'),
+              scope: url.searchParams.get('scope'),
+            })
+            if (parsed.error) {
+              respondOAuthPage(res, 400, 'error.oauth.declined', language)
+              gate.resolve({ error: parsed.error })
+              return
+            }
+            if (!parsed.code) {
+              respondOAuthPage(res, 400, 'oauth.missingCode', language)
+              gate.resolve({ error: 'missing_code' })
+              return
+            }
+            respondOAuthPage(res, 200, 'oauth.complete', language)
+            gate.resolve({ code: parsed.code, clientId: parsed.clientId })
+          })
+          server.on('error', reject)
+          server.listen(0, '127.0.0.1', function () {
+            const address = server.address()
+            const port = address && typeof address === 'object' ? address.port : 0
+            resolve({
+              server: server,
+              redirectUri: 'http://127.0.0.1:' + port + CALLBACK_PATH,
+              result: gate.promise,
+              close: function () {
+                try { server.close() } catch (err) {}
+                try { server.closeAllConnections && server.closeAllConnections() } catch (err) {}
+              },
+            })
+          })
+        })
+      }
+
+      // 这个账号从没绑定成功过：撤掉索引条目与空文件，别在界面留一张空卡片。
+      async function pruneFresh() {
+        writeAccountIndex(dropAccountEntry(accountIndex, accountId))
+        removeFileQuietly(names.bindFile)
+        removeFileQuietly(names.sessionFile)
+        try { await deleteSession() } catch (err) {}
+        try { await clearToken() } catch (err) {}
+        if (proxy) { try { proxy.close() } catch (err) {} proxy = null }
+        controllers.delete(accountId)
+      }
+
+      async function runOAuthFlow(input) {
+        let callbackTimer = null
+        let bound = false
+        let rollbackOAuth = null
+        try {
+          const callback = await Promise.race([
+            input.listener.result,
+            new Promise(function (resolve) {
+              callbackTimer = setTimeout(function () { resolve({ timeout: true }) }, OAUTH_CALLBACK_TIMEOUT_MS)
+            }),
+          ])
+          if (callbackTimer) { clearTimeout(callbackTimer); callbackTimer = null }
+          if (!callback || callback.timeout) {
+            oauthLastError = { kind: 'timeout', code: 'oauth.timeout', message: '等了 5 分钟没等到授权结果，已取消。请再点一次「绑定 ChatGPT 账号」' }
+            return
+          }
+          if (callback.error) {
+            oauthLastError = { kind: 'declined', code: 'oauth.declined', message: '授权在浏览器里被取消了。想继续用就再点一次绑定，并在页面上允许使用套餐额度' }
+            return
+          }
+
+          const issuedClientId = callback.clientId || input.clientId
+          if (!issuedClientId || issuedClientId === DYNAMIC_CLIENT_ID) {
+            oauthLastError = { kind: 'registration', code: 'oauth.registration-incomplete', message: '授权回调里没有拿到本应用的注册信息，请重新绑定' }
+            return
+          }
+          if (input.clientId !== DYNAMIC_CLIENT_ID && callback.clientId && callback.clientId !== input.clientId) {
+            oauthLastError = { kind: 'registration', code: 'oauth.registration-mismatch', message: '这次授权返回的账号与之前保存的不一致，请重新绑定' }
+            return
+          }
+
+          const exchanged = await exchangeAuthorizationCode({
+            clientId: issuedClientId,
+            code: callback.code,
+            verifier: input.verifier,
+            redirectUri: input.listener.redirectUri,
+          }, undefined, proxyFetch)
+          if (!exchanged.ok) {
+            const mapped = exchangeFailure(exchanged.failure)
+            oauthLastError = {
+              kind: 'exchange',
+              code: mapped.code,
+              params: mapped.params,
+              message: '授权完成了，但没取到登录信息。请检查网络或代理设置后重试',
+            }
+            return
+          }
+          if (!exchanged.tokens.idToken) {
+            oauthLastError = { kind: 'id-token', code: 'oauth.id-token-invalid', message: '登录信息不完整（缺少身份令牌），请重新绑定' }
+            return
+          }
+
+          let claims = null
+          try {
+            claims = await verifyIdToken(exchanged.tokens.idToken, { clientId: issuedClientId, nonce: input.nonce }, { fetch: proxyFetch })
+          } catch (err) {
+            const mapped = idTokenFailure(err && err.failure ? err.failure : null)
+            oauthLastError = {
+              kind: 'id-token',
+              code: mapped.code,
+              params: mapped.params,
+              message: mapped.code === 'oauth.id-token-invalid'
+                ? '登录信息校验失败，请检查系统时间后重试'
+                : '校验登录信息时连不上 OpenAI，请检查网络或代理设置后重试',
+            }
+            return
+          }
+
+          if (!hasPlanUsage(exchanged.tokens.scopes)) {
+            oauthLastError = { kind: 'plan', code: 'oauth.plan-usage-missing', message: '登录成功了，但没有允许本应用使用 ChatGPT 套餐额度。请重新绑定，并在授权页允许「使用套餐额度」' }
+            return
+          }
+
+          const now = Date.now()
+          const account = accountFromIdToken(exchanged.tokens.idToken)
+          const subject = account.subject || claims.sub || null
+          // 重新授权必须回到同一个注册记录：issuer 已由 verifyIdToken 校验，
+          // 这里再确认 subject 与 issued client_id 都没变。任一不符就整体放弃，
+          // 绝不把「另一个账号的令牌」写进这条记录。
+          if (input.reauth) {
+            const expectedClient = input.expectedClientId
+            const expectedSubject = input.expectedSubject
+            if (input.expectedIssuer && claims.iss !== input.expectedIssuer) {
+              oauthLastError = { kind: 'identity', code: 'oauth.identity-mismatch', message: '这次授权身份不匹配，已保留原账号' }
+              return
+            }
+            if (expectedClient && issuedClientId !== expectedClient) {
+              oauthLastError = { kind: 'identity', code: 'oauth.identity-mismatch', message: '这次授权的账号和要重新授权的账号不是同一个，已放弃这次改动' }
+              return
+            }
+            if (expectedSubject && subject && subject !== expectedSubject) {
+              oauthLastError = { kind: 'identity', code: 'oauth.identity-mismatch', message: '这次授权的账号和要重新授权的账号不是同一个，已放弃这次改动' }
+              return
+            }
+          }
+
+          const session = {
+            version: 1,
+            clientId: issuedClientId,
+            hostId: input.hostId,
+            issuer: claims.iss,
+            subject: subject,
+            email: account.email,
+            plan: account.plan,
+            planExpiresAt: account.planExpiresAt,
+            idToken: exchanged.tokens.idToken,
+            accessToken: exchanged.tokens.accessToken,
+            refreshToken: exchanged.tokens.refreshToken,
+            expiresAt: now + exchanged.tokens.expiresIn * 1000,
+            earliestRefreshAt: exchanged.tokens.earliestRefreshAt,
+            scopes: exchanged.tokens.scopes,
+            savedAt: new Date(now).toISOString(),
+          }
+          // 覆盖保存之前先留住旧 session：保存之后任何一步失败，都不能把用户
+          // 原本可用的登录陪葬。重新绑定中途失败（网络抖动、宿主没就绪）时
+          // 恢复旧 session，用户顶多是「这次没绑上」，而不是「旧的也没了」。
+          const previousSession = input.recoverStorage ? input.existingSession : await readSession()
+          const previousFlag = flag()
+          const priorRoute = readSettingsSection(settings(), 'llm-pi-ai')?.providers?.[names.providerId]
+          const priorSelection = ctx.get('agentDefaultModel')?.currentSelection?.()
+          const previousIndex = accountIndex
+          rollbackOAuth = async function () {
+            if (previousSession) await store.replace(previousSession)
+            else await deleteSession()
+            if (previousSession?.expiresAt > Date.now()) await injectToken(previousSession.accessToken, previousSession.expiresAt)
+            else await clearToken()
+            const settingService = settings()
+            if (settingsServiceReady(settingService)) await settingService.mutate('llm-pi-ai', [{ op: priorRoute ? 'set' : 'unset', path: ['providers', names.providerId], ...(priorRoute ? { value: priorRoute } : {}) }])
+            if (priorSelection) await ctx.get('agentDefaultModel')?.saveSelection?.(priorSelection)
+            if (previousFlag.ok) writeFlag(previousFlag)
+            writeAccountIndex(previousIndex)
+          }
+          if (input.recoverStorage) await store.replace(session)
+          else await saveSession(session)
+          const abandonNewSession = async function () {
+            if (previousSession) {
+              try { await saveSession(previousSession) } catch (err) {}
+            } else {
+              await deleteSession()
+            }
+          }
+
+          const fetched = await fetchModels(session.accessToken)
+          const models = fetched.models || modelsCache
+          if (!models || models.length === 0) {
+            await abandonNewSession()
+            const mapped = modelsFailure(fetched.failure)
+            oauthLastError = {
+              kind: 'models',
+              code: mapped.code,
+              params: mapped.params,
+              message: '登录成功了，但没读到这个账号可用的模型。请检查网络或代理设置后重试',
+            }
+            return
+          }
+          modelsCache = models
+
+          const routeResult = await ensureRoute(previousFlag, models)
+          if (!routeResult.ok) {
+            await abandonNewSession()
+            oauthLastError = { kind: 'route', code: routeResult.code || 'route.unknown', message: routeResult.message }
+            return
+          }
+
+          // 默认模型只在「这是第一个账号」时改：再加一个账号不该悄悄改掉
+          // 用户新建会话时的默认选择，那属于默认账号设置该干的事。
+          let defaultModel = { ok: false, previous: null }
+          if (input.manageDefaultModel) {
+            const chosen = pickDefaultModel(models, input.previousModel)
+            try {
+              defaultModel = await configureDefaultModel(chosen)
+              // 新路由刚写进设置，宿主的模型目录可能还没刷新；给一次短重试。
+              if (!defaultModel.ok) {
+                await new Promise(function (resolve) { setTimeout(resolve, 800) })
+                defaultModel = await configureDefaultModel(chosen)
+              }
+            } catch (err) {
+              defaultModel = { ok: false, previous: null }
+            }
+            defaultModelWarning = defaultModel.ok ? null : { kind: 'default-model', code: 'oauth.default-model-manual', message: '绑定成功，但没设为默认模型。请到「模型」设置里选一次 ChatGPT' }
+          } else {
+            defaultModelWarning = null
+          }
+
+          if (!(await injectToken(session.accessToken, session.expiresAt))) {
+            await removeOwnedRoute({ routeOwned: true })
+            await abandonNewSession()
+            oauthLastError = { kind: 'credentials', code: 'oauth.credentials-failed', message: '绑定失败：登录信息没能交给 DSH。请重试' }
+            return
+          }
+
+          writeFlag({
+            bound: true,
+            clientId: issuedClientId,
+            hostId: input.hostId,
+            issuer: claims.iss,
+            subject: subject,
+            email: session.email,
+            plan: session.plan,
+            models: models,
+            modelCatalogVersion: fetched.models ? MODEL_CATALOG_VERSION : previousFlag.modelCatalogVersion,
+            defaultModel: pickDefaultModel(models, input.previousModel),
+            displayName: previousFlag.displayName || entry()?.displayName || null,
+            routeOwned: true,
+            defaultModelManaged: defaultModel.previous ? true : previousFlag.defaultModelManaged === true,
+            previousDefaultModel: defaultModel.previous || previousFlag.previousDefaultModel || null,
+            credentialManaged: true,
+          })
+          writeAccountIndex(upsertAccountEntry(accountIndex, accountId, {}))
+          rollbackOAuth = null
+          bound = true
+          state.ok = true
+          state.lastSyncAt = Date.now()
+          state.expiresAt = session.planExpiresAt
+          state.routeConfigured = true
+          state.error = defaultModelWarning
+          oauthLastError = null
+          if (accountId === FIRST_ACCOUNT_ID) migrationNotice = null
+        } catch (err) {
+          if (rollbackOAuth) { try { await rollbackOAuth(); rollbackOAuth = null } catch (rollbackError) { state.error = { kind: 'storage', code: 'storage.write', message: '登录保存失败，原记录备份已保留' } } }
+          oauthLastError = { kind: 'exception', code: 'oauth.exception', message: '绑定时出了点问题，请重试' }
+        } finally {
+          if (!bound && rollbackOAuth) { try { await rollbackOAuth() } catch { state.error = { kind: 'storage', code: 'storage.write', message: '登录保存失败，原记录备份已保留' } } }
+          oauthInFlight = false
+          if (!bound && fresh && !flag().bound) {
+            try { await pruneFresh() } catch (err) {}
+          }
+        }
+      }
+
+      async function startOAuthRpc(args) {
+        if (closed || removed || removing) return { ok: false, error: { kind: 'account', code: 'account.unknown', message: '账号已移除' } }
+        if (oauthInFlight) return { ok: false, oauthInFlight: true, error: { kind: 'in-flight', code: 'oauth.in-flight', message: '正在等你在浏览器里完成授权，请稍候' } }
+        oauthInFlight = true
+        upstreamPaused = null
+        oauthLastError = null
+        // 等在途的那轮同步先落定，免得它的续期写回与接下来保存新 session 交错。
+        if (syncInFlight) { try { await syncInFlight } catch (err) {} }
+        await ensureProxy()
+        if (!proxy) {
+          oauthInFlight = false
+          return { ok: false, error: { kind: 'proxy', code: 'proxy.start-failed', message: '本地 ChatGPT 通道没起来，请重启 DSH 再试' } }
+        }
+        const currentFlag = flag()
+        let existingSession = null
+        let recoverStorage = false
+        if (currentFlag.bound) {
+          try { existingSession = await readSession() } catch (error) {
+            if (['storage.corrupt', 'storage.conflict'].includes(error.code) && hasRecordApi()) {
+              try { existingSession = parseSession(await credentials().readRecord(names.sessionKey)) } catch { }
+              recoverStorage = !!existingSession
+            }
+            if (!recoverStorage) {
+              oauthInFlight = false
+              return { ok: false, error: { kind: 'storage', code: error.code || 'storage.read', message: '账号存储需要恢复，原数据已保留' } }
+            }
+          }
+        }
+        const registeredClientId = currentFlag.clientId || existingSession?.clientId
+        const reauth = currentFlag.bound === true && !!registeredClientId
+        const hostId = currentFlag.hostId || existingSession?.hostId || ensureHostId()
+        const pkce = createPkcePair(randomBytes, createHash)
+        const stateValue = newState(randomBytes)
+        const nonce = randomBytes(24).toString('base64url')
+        let listener = null
+        try {
+          listener = await startCallbackServer(stateValue, args && args.language)
+        } catch (err) {
+          oauthInFlight = false
+          return { ok: false, error: { kind: 'port-busy', code: 'oauth.port-busy', params: { port: 0 }, message: '本机回调端口没起来，请重试' } }
+        }
+        const clientId = reauth ? registeredClientId : DYNAMIC_CLIENT_ID
+        const authorizeUrl = buildAuthorizeUrl({
+          clientId: clientId,
+          hostId: hostId,
+          redirectUri: listener.redirectUri,
+          state: stateValue,
+          nonce: nonce,
+          codeChallenge: pkce.challenge,
+          // agent_name_hint 只在首次动态注册时出现；用已颁发的 client_id
+          // 重新授权时必须省略，否则等于又申请了一次新注册。
+          agentNameHint: reauth ? null : APP_NAME_HINT,
+          // 重新授权带上这条账号自己的身份线索，浏览器才会回到同一个账号；
+          // 新账号则什么都不带，让用户自己挑。
+          idTokenHint: reauth ? (existingSession && existingSession.idToken) || null : null,
+          loginHint: reauth ? (existingSession && existingSession.email) || currentFlag.email || null : null,
+        })
+        openOAuthBrowser(authorizeUrl).catch(function () {})
+        runOAuthFlow({
+          listener: listener,
+          verifier: pkce.verifier,
+          nonce: nonce,
+          clientId: clientId,
+          hostId: hostId,
+          reauth: reauth,
+          existingSession,
+          recoverStorage,
+          expectedIssuer: reauth ? (currentFlag.issuer || existingSession?.issuer || 'https://auth.openai.com') : null,
+          expectedClientId: reauth ? registeredClientId : null,
+          expectedSubject: reauth ? (currentFlag.subject || (existingSession && existingSession.subject) || null) : null,
+          manageDefaultModel: !reauth && accountIndex.accounts.length <= 1,
+          previousModel: currentFlag.defaultModel || (currentFlag.models && currentFlag.models.length > 0 ? pickDefaultModel(currentFlag.models, null) : null),
+        }).catch(function () {
+          oauthLastError = { kind: 'exception', code: 'oauth.exception', message: '绑定时出了点问题，请重试' }
+          oauthInFlight = false
+        }).finally(function () {
+          try { listener.close() } catch (err) {}
+        })
+        return { ok: true, authorizeUrl: authorizeUrl, oauthInFlight: true, accountId: accountId }
+      }
+
+      async function unbindRpc() {
+        if (oauthInFlight) return { ok: false, error: { kind: 'in-flight', code: 'unbind.in-flight', message: '授权还在进行中，请先完成或等它超时' } }
+        try {
+          removing = true
+          if (syncInFlight) { try { await syncInFlight } catch (error) {} }
+          if (refreshInFlight) { try { await refreshInFlight } catch (error) {} }
+          removed = true
+          const currentFlag = flag()
+          writeFlag({ ...currentFlag, bound: false, removed: true, displayName: entry()?.displayName || currentFlag.displayName })
+          let session = null
+          let revokeFailed = false
+          try {
+            if (hasRecordApi()) session = parseSession(await credentials().readRecord(names.sessionKey))
+            if (!session) session = readSessionFileAt(names)
+            if (!session) revokeFailed = true
+          } catch (error) { revokeFailed = true }
+          if (session && session.refreshToken && session.clientId) {
+            const revoked = await revokeRefreshToken({ clientId: session.clientId, refreshToken: session.refreshToken }, AbortSignal.timeout(10000), proxyFetch)
+            revokeFailed = !(revoked && revoked.ok === true)
+          }
+          await removeOwnedRoute(currentFlag)
+          await restoreDefaultModel(currentFlag)
+          await clearToken()
+          await deleteSession()
+          writeFlag({
+            bound: false,
+            removed: true,
+            displayName: currentFlag.displayName || entry()?.displayName || null,
+            issuer: currentFlag.issuer,
+            clientId: currentFlag.clientId,
+            hostId: currentFlag.hostId,
+            subject: currentFlag.subject,
+            email: currentFlag.email,
+            plan: currentFlag.plan,
+            routeOwned: false,
+            credentialManaged: false,
+          })
+          state.ok = false
+          state.lastSyncAt = Date.now()
+          state.expiresAt = null
+          state.routeConfigured = false
+          // 远程撤销失败必须说清楚，不能让用户以为 OpenAI 侧已经断开。
+          state.error = {
+            kind: 'unbound',
+            code: 'unbind.done',
+            message: '已经解除绑定',
+            warning: revokeFailed ? 'ui.revokeFailed' : null,
+          }
+          tokenInjected = null
+          // 模型缓存属于刚解掉的这段绑定：不清掉的话，下一段绑定在拉模型
+          // 失败时会拿上一个账号的模型列表兜底，张冠李戴。
+          modelsCache = []
+          writeAccountIndex(dropAccountEntry(accountIndex, accountId))
+          if (accountId === FIRST_ACCOUNT_ID) migrationNotice = null
+          if (proxy) { proxy.close(); proxy = null }
+          controllers.delete(accountId)
+          return { ok: true, bound: false, accountId: accountId, revokeFailed: revokeFailed, remoteStatus: revokeFailed ? 'unconfirmed' : 'revoked' }
+        } catch (err) {
+          return { ok: false, error: { kind: 'exception', code: 'unbind.exception', message: '解绑失败，请重试' } }
+        }
+      }
+
+      async function setDefaultModelRpc(requestedModel, applyGlobal = true) {
+        const models = modelsCache.length > 0 ? modelsCache : (flag().models || [])
+        if (requestedModel && !models.some(model => model.id === requestedModel)) return { ok: false, error: { kind: 'models', code: 'models.empty', message: '这个模型不在账号目录中' } }
+        const chosen = requestedModel || pickDefaultModel(models, flag().defaultModel)
+        if (!chosen) return { ok: false, previous: null, error: { kind: 'default-model', code: 'oauth.default-model-manual', message: '绑定成功，但没设为默认模型。请到「模型」设置里选一次 ChatGPT' } }
+        let applied = { ok: false, previous: null }
+        try {
+          applied = applyGlobal ? await configureDefaultModel(chosen) : { ok: true, previous: null }
+        } catch (err) {
+          applied = { ok: false, previous: null }
+        }
+        if (!applied.ok) return { ok: false, previous: null, error: applied }
+        // 记下恢复点：解绑或切回别的默认账号时把它还原。
+        try {
+          const currentFlag = flag()
+          if (currentFlag.bound) {
+            writeFlag(Object.assign({}, currentFlag, {
+              defaultModel: chosen,
+              defaultModelManaged: Boolean(applied.previous) || currentFlag.defaultModelManaged,
+              previousDefaultModel: currentFlag.previousDefaultModel || applied.previous || null,
+            }))
+          }
+        } catch (err) {}
+        return { ok: true, previous: applied.previous, model: chosen }
+      }
+
+      function renewState() {
+        const error = oauthLastError || state.error
+        if (!error) return 'ok'
+        if (error.code === 'token.refresh-terminal') return 'terminal'
+        if (error.kind === 'auth') return 'failed'
+        if (error.kind === 'unbound' || error.kind === 'no-login') return 'pending'
+        return 'pending'
+      }
+
+      function statusEntry() {
+        const currentFlag = flag()
+        const bound = currentFlag.bound === true
+        const account = bound && (currentFlag.email || currentFlag.plan)
+          ? { email: maskEmail(currentFlag.email), plan: planDisplayName(currentFlag.plan) }
+          : null
+        const persisted = Array.isArray(currentFlag.models) ? currentFlag.models.length : 0
+        return {
+          id: accountId,
+          providerId: names.providerId,
+          tokenRef: names.tokenRef,
+          displayName: (entry() || {}).displayName || null,
+          routeLabel: routeName(),
+          primary: accountId === FIRST_ACCOUNT_ID,
+          bound: bound,
+          ok: state.ok,
+          oauthInFlight: oauthInFlight,
+          expiresAt: state.expiresAt,
+          lastSyncAt: state.lastSyncAt,
+          error: oauthLastError || state.error,
+          routeConfigured: state.routeConfigured,
+          account: account,
+          models: (modelsCache.length > 0 ? modelsCache : currentFlag.models || []).map(model => ({ id: model.id, name: model.name || model.id })),
+          defaultModel: currentFlag.defaultModel || pickDefaultModel(modelsCache.length ? modelsCache : currentFlag.models, null),
+          selectedModel: currentFlag.defaultModel || pickDefaultModel(modelsCache.length ? modelsCache : currentFlag.models, null),
+          modelCount: modelsCache.length > 0 ? modelsCache.length : persisted,
+          paused: upstreamPaused ? { status: upstreamPaused.status, retryAt: upstreamPaused.until, reason: upstreamPaused.status === 429 ? 'quota' : 'unavailable' } : null,
+          renew: { state: renewState(), inFlight: !!refreshInFlight, error: state.error, nextAttemptAt },
+          isDefault: accountIndex.defaultAccountId === accountId,
+          duplicateSubject: bound && currentFlag.subject ? Array.from(controllers.values()).some(function (other) {
+            if (other.id === accountId) return false
+            const f = other.flag()
+            return f.bound && f.subject && f.subject === currentFlag.subject
+          }) : false,
+        }
+      }
+
+      function close() {
+        closed = true
+        if (proxy) { try { proxy.close() } catch (err) {} proxy = null }
+      }
+
+      return {
+        id: accountId,
+        names: names,
+        sync: sync,
+        statusEntry: statusEntry,
+        startOAuth: startOAuthRpc,
+        unbind: unbindRpc,
+        setDefaultModel: setDefaultModelRpc,
+        ensureProxy: ensureProxy,
+        oauthInFlight: function () { return oauthInFlight },
+        retry: async function () { upstreamPaused = null; nextAttemptAt = null; await sync(); return { ok: true, accountId } },
+        models: function () { return modelsCache.length > 0 ? modelsCache : (flag().models || []) },
+        flag: flag,
+        close: close,
+        renameEntry: function (displayName) {
+          const current = flag()
+          if (current.corrupt) throw storageError(current.storageCode)
+          writeFlag({ ...current, displayName })
+          writeAccountIndex(upsertAccountEntry(accountIndex, accountId, { displayName: displayName }))
+        },
       }
     }
 
-    async function removeOwnedRoute(flag) {
-      // 未绑定时也要清掉残留路由：上次绑定可能在写 bind flag 前就崩了。
-      if (flag && flag.bound === true && flag.routeOwned !== true) return
-      const service = settings()
-      if (!settingsServiceReady(service)) return
-      const current = readSettingsSection(service, 'llm-pi-ai')
-      const route = current && current.providers && current.providers[PROVIDER_ID]
-      if (route && route.apiKeyEnv === TOKEN_REF) {
-        await service.mutate('llm-pi-ai', [{ op: 'unset', path: ['providers', PROVIDER_ID] }])
+    // ========================================================================
+    // 账号级 RPC
+    // ========================================================================
+    function resolveTarget(args) {
+      const wanted = args && typeof args.accountId === 'string' && args.accountId.length > 0 ? args.accountId : null
+      if (wanted) return controllers.get(wanted) || null
+      const defaultId = accountIndex.defaultAccountId
+      if (defaultId && controllers.has(defaultId)) return controllers.get(defaultId)
+      return controllers.get(FIRST_ACCOUNT_ID) || controllers.values().next().value || null
+    }
+
+    async function startAccountOAuthRpc(args) {
+      if (anyOAuthInFlight()) return { ok: false, oauthInFlight: true, error: { kind: 'in-flight', code: 'oauth.in-flight' } }
+      // 明确要求「再加一个账号」：先分配一个空账号再走动态注册。
+      if (args && args.newAccount === true) {
+        if (anyOAuthInFlight()) {
+          return { ok: false, oauthInFlight: true, error: { kind: 'in-flight', code: 'oauth.in-flight', message: '正在等你在浏览器里完成授权，请稍候' } }
+        }
+        if (indexReadOnly) return { ok: false, error: { kind: 'storage', code: 'storage.version' } }
+        const accountId = newAccountId(accountIndex)
+        const controller = ensureController(accountId, { fresh: true })
+        // 添加账号时用户在弹窗里填的名字要一起落地：这一步只占位 id，
+        // 展示名写进索引条目，授权成功后卡片与 provider.displayName 都用它。
+        writeAccountIndex(upsertAccountEntry(accountIndex, accountId, { displayName: normalizeDisplayName(args && args.displayName) }))
+        const started = await controller.startOAuth(args)
+        if (!started || started.ok !== true) {
+          // 授权没起来（代理没起、端口被占）：刚分配的空账号要撤掉。
+          writeAccountIndex(dropAccountEntry(accountIndex, accountId))
+          controllers.delete(accountId)
+          controller.close()
+        }
+        return started
       }
+      const target = resolveTarget(args)
+      if (!target) {
+        if (indexReadOnly || (args && args.accountId)) return { ok: false, error: { kind: 'account', code: 'account.unknown' } }
+        // Reserve the identifier durably before any browser or callback can fail.
+        const id = newAccountId(accountIndex)
+        writeAccountIndex(upsertAccountEntry(accountIndex, id, {}))
+        const controller = ensureController(id, { fresh: true })
+        return controller.startOAuth(args)
+      }
+      return target.startOAuth(args)
+    }
+
+    async function unbindAccountRpc(args) {
+      if (controllers.size > 1 && !(args && typeof args.accountId === 'string' && args.accountId.length > 0)) {
+        return { ok: false, error: { kind: 'account', code: 'account.unknown', message: '请指定要解绑的账号' } }
+      }
+      const target = resolveTarget(args)
+      if (!target) return { ok: false, error: { kind: 'account', code: 'account.unknown', message: '这个账号已经不在列表里了，刷新页面再试' } }
+      return target.unbind()
+    }
+
+    async function setDefaultAccountRpc(args) {
+      const wanted = args && typeof args.accountId === 'string' ? args.accountId : null
+      if (!wanted) return { ok: false, error: { kind: 'account', code: 'account.unknown', message: '这个账号已经不在列表里了，刷新页面再试' } }
+      const target = controllers.get(wanted)
+      if (!target) return { ok: false, error: { kind: 'account', code: 'account.unknown', message: '这个账号已经不在列表里了，刷新页面再试' } }
+      const next = setDefaultAccountEntry(accountIndex, wanted)
+      if (!next) return { ok: false, error: { kind: 'account', code: 'account.unknown', message: '这个账号已经不在列表里了，刷新页面再试' } }
+      const previousIndex = accountIndex
+      writeAccountIndex(next)
+      // 默认账号只决定新建会话的起点：把 DSH 的默认模型切到这条账号的 provider。
+      // 已经选了别的 provider 的会话引用的是 provider id，不会被这里改写。
+      const applied = await target.setDefaultModel()
+      if (!applied.ok) {
+        try { writeAccountIndex(previousIndex) } catch (err) {}
+        return { ok: false, defaultAccountId: accountIndex.defaultAccountId, error: { kind: 'account', code: 'account.default-failed', message: '默认账号没切换成功，请重试' }, detail: applied.error || null }
+      }
+      return { ok: true, defaultAccountId: wanted }
+    }
+
+    async function renameAccountRpc(args) {
+      const wanted = args && typeof args.accountId === 'string' ? args.accountId : null
+      if (!wanted) return { ok: false, error: { kind: 'account', code: 'account.unknown', message: '这个账号已经不在列表里了，刷新页面再试' } }
+      const target = controllers.get(wanted)
+      if (!target) return { ok: false, error: { kind: 'account', code: 'account.unknown', message: '这个账号已经不在列表里了，刷新页面再试' } }
+      const name = normalizeDisplayName(args && args.displayName)
+      try {
+        target.renameEntry(name)
+      } catch (err) {
+        return { ok: false, error: { kind: 'account', code: 'account.rename-failed', message: '新名称没保存成功，请重试' } }
+      }
+      // 展示名会写进 provider displayName，路由要按新名字重刷一遍。
+      try { await target.sync() } catch (err) {}
+      return { ok: true, accountId: wanted, displayName: name }
     }
 
     async function removeLegacyRoute() {
@@ -612,656 +1778,6 @@ export default {
       } catch (err) {}
     }
 
-    async function injectToken(token) {
-      if (!token) return false
-      try {
-        await credentials().set(TOKEN_REF, token)
-        tokenInjected = token
-        if (tokenRef.value && tokenRef.value !== token) {
-          tokenRef.previous = tokenRef.value
-          tokenRef.previousAt = Date.now()
-        }
-        tokenRef.value = token
-        return true
-      } catch (err) {
-        return false
-      }
-    }
-
-    async function clearToken() {
-      tokenRef.value = null
-      tokenRef.previous = null
-      tokenRef.previousAt = 0
-      if (!tokenInjected && readBindFlag().credentialManaged !== true) return true
-      try {
-        await credentials().unset(TOKEN_REF)
-        tokenInjected = null
-        return true
-      } catch (err) {
-        tokenInjected = null
-        return false
-      }
-    }
-
-    async function configureDefaultModel(model) {
-      const service = ctx.get('agentDefaultModel')
-      if (!service || typeof service.currentSelection !== 'function' || typeof service.saveSelection !== 'function') {
-        return { ok: false, previous: null, code: 'default-model.dsh-not-ready', message: 'DSH 还没准备好，暂时没法把默认模型切成 ChatGPT' }
-      }
-      const current = service.currentSelection()
-      if (!current || current.provider === PROVIDER_ID) return { ok: true, previous: null }
-      await service.saveSelection({ provider: PROVIDER_ID, model: model, reasoningEffort: current.reasoningEffort })
-      return { ok: true, previous: current }
-    }
-
-    async function restoreDefaultModel(flag) {
-      if (!flag || !flag.defaultModelManaged || !flag.previousDefaultModel) return
-      const service = ctx.get('agentDefaultModel')
-      if (!service || typeof service.currentSelection !== 'function' || typeof service.saveSelection !== 'function') return
-      const current = service.currentSelection()
-      if (current && current.provider === PROVIDER_ID) await service.saveSelection(flag.previousDefaultModel)
-    }
-
-    // 返回形状固定为 { models, failure }。
-    // 以前这里把任何失败都吞成 null，插件页只能显示「没读到模型」，
-    // 用户分不清是地区限制、超时、DNS 还是代理端口没起。
-    async function fetchModels(accessToken) {
-      let response
-      try {
-        response = await proxyFetch(API_ORIGIN + '/models', {
-          headers: { authorization: 'Bearer ' + accessToken, accept: 'application/json' },
-          signal: AbortSignal.timeout(20000),
-        })
-      } catch (err) {
-        return { models: null, failure: classifyNetworkError(err) }
-      }
-      let body = null
-      try { body = await response.json() } catch (err) { body = null }
-      if (!response.ok) return { models: null, failure: classifyHttpFailure(response.status, body) }
-      const models = parseModelList(body)
-      return { models: models.length > 0 ? models : null, failure: models.length > 0 ? null : { reason: 'empty', status: response.status } }
-    }
-
-    async function refreshSession() {
-      const service = credentials()
-      const now = Date.now()
-      let outcome = null
-      if (hasRecordApi()) {
-        try {
-          await service.modifyRecord(SESSION_KEY, async function (record) {
-            const current = parseSession(record)
-            if (!current) { outcome = { ok: false, code: 'no-session' }; return undefined }
-            if (!needsRefresh(current, now)) { outcome = { ok: true, session: current, unchanged: true }; return undefined }
-            if (!current.refreshToken) { outcome = { ok: false, code: 'no-refresh', terminal: true }; return undefined }
-            const result = await refreshTokens({ clientId: current.clientId, refreshToken: current.refreshToken }, AbortSignal.timeout(20000), proxyFetch)
-            if (!result.ok) {
-              outcome = { ok: false, code: result.error || ('http-' + result.status), terminal: terminalRefreshError(result.error), failure: result.failure || null }
-              return undefined
-            }
-            const next = Object.assign({}, current, {
-              accessToken: result.tokens.accessToken,
-              refreshToken: result.tokens.refreshToken || current.refreshToken,
-              idToken: result.tokens.idToken || current.idToken,
-              expiresAt: now + result.tokens.expiresIn * 1000,
-              earliestRefreshAt: result.tokens.earliestRefreshAt,
-              scopes: result.tokens.scopes.length > 0 ? result.tokens.scopes : current.scopes,
-              savedAt: new Date(now).toISOString(),
-            })
-            if (result.tokens.idToken) {
-              const account = accountFromIdToken(result.tokens.idToken)
-              if (account.subject) next.subject = account.subject
-              if (account.email) next.email = account.email
-              if (account.plan) next.plan = account.plan
-              if (account.planExpiresAt) next.planExpiresAt = account.planExpiresAt
-            }
-            outcome = { ok: true, session: next }
-            return sessionToRecord(next)
-          })
-        } catch (err) {
-          outcome = { ok: false, code: 'exception', terminal: false }
-        }
-        return outcome
-      }
-
-      const current = readSessionFile()
-      if (!current) return { ok: false, code: 'no-session' }
-      if (!needsRefresh(current, now)) return { ok: true, session: current, unchanged: true }
-      if (!current.refreshToken) return { ok: false, code: 'no-refresh', terminal: true }
-      const result = await refreshTokens({ clientId: current.clientId, refreshToken: current.refreshToken }, AbortSignal.timeout(20000), proxyFetch)
-      if (!result.ok) return { ok: false, code: result.error || ('http-' + result.status), terminal: terminalRefreshError(result.error), failure: result.failure || null }
-      const next = Object.assign({}, current, {
-        accessToken: result.tokens.accessToken,
-        refreshToken: result.tokens.refreshToken || current.refreshToken,
-        idToken: result.tokens.idToken || current.idToken,
-        expiresAt: now + result.tokens.expiresIn * 1000,
-        earliestRefreshAt: result.tokens.earliestRefreshAt,
-        scopes: result.tokens.scopes.length > 0 ? result.tokens.scopes : current.scopes,
-        savedAt: new Date(now).toISOString(),
-      })
-      writeSessionFile(next)
-      return { ok: true, session: next }
-    }
-
-    async function syncOnce() {
-      const now = Date.now()
-      const flag = readBindFlag()
-      if (!flag.bound) {
-        await clearToken()
-        try { await removeOwnedRoute(flag) } catch (err) {}
-        state.ok = false
-        state.lastSyncAt = now
-        state.expiresAt = null
-        state.routeConfigured = false
-        state.error = migrationNotice || { kind: 'unbound', code: 'state.unbound', message: '还没有绑定 ChatGPT 账号' }
-        return
-      }
-
-      const session = await readSession()
-      if (!session) {
-        await clearToken()
-        try { await removeOwnedRoute(flag) } catch (err) {}
-        writeBindFlag(Object.assign({}, flag, { bound: false, routeOwned: false }))
-        state.ok = false
-        state.lastSyncAt = now
-        state.expiresAt = null
-        state.routeConfigured = false
-        state.error = { kind: 'no-login', code: 'state.no-login', message: '找不到登录信息了，请重新绑定' }
-        return
-      }
-
-      const refreshed = await refreshSession()
-      if (!refreshed.ok) {
-        if (refreshed.terminal) {
-          await deleteSession()
-          await clearToken()
-          try { await removeOwnedRoute(flag) } catch (err) {}
-          writeBindFlag(Object.assign({}, flag, { bound: false, routeOwned: false }))
-          state.ok = false
-          state.lastSyncAt = now
-          state.expiresAt = null
-          state.routeConfigured = false
-          state.error = { kind: 'auth', code: 'token.refresh-terminal', message: '登录已失效（可能已在 ChatGPT 里断开），请重新绑定' }
-          return
-        }
-        // 非终止失败（多半是网络抖动）：旧 access token 只要还没过期就仍然可用。
-        // 以前这里直接 return，宿主重启后的首轮同步一旦撞上抖动，凭据与代理里
-        // 就一把令牌都没有，本可用的登录全线 401 到 10 分钟后的下一轮同步。
-        // 注回旧令牌不改变失败状态的报告（界面仍显示续期失败、会重试），
-        // 只是不让「续期没成」顺带把「还能用的登录」也掐掉。
-        if (session.expiresAt > now) {
-          try { await injectToken(session.accessToken) } catch (err) {}
-        }
-        state.ok = false
-        state.lastSyncAt = now
-        state.expiresAt = session.planExpiresAt
-        // 续期失败的网络原因（DNS / 拒绝 / 不可达 / 超时 / HTTP）带上具体错误码，
-        // 界面才说得出到底是代理没起还是域名解析不了；认不出来才退回笼统的那一句。
-        const refreshDetail = refreshFailure(refreshed.failure)
-        state.error = {
-          kind: 'auth',
-          code: refreshDetail ? refreshDetail.code : 'token.refresh-failed',
-          params: refreshDetail ? refreshDetail.params : null,
-          message: '自动续期失败，稍后会自动再试一次',
-        }
-        return
-      }
-
-      const active = refreshed.session
-      if (!hasPlanUsage(active.scopes)) {
-        state.ok = false
-        state.lastSyncAt = now
-        state.expiresAt = active.planExpiresAt
-        state.error = { kind: 'plan', code: 'token.plan-usage-missing', message: '这次登录没有允许使用 ChatGPT 套餐额度，请在插件页重新绑定并允许' }
-        return
-      }
-
-      if (!(await injectToken(active.accessToken))) {
-        state.ok = false
-        state.lastSyncAt = now
-        state.expiresAt = active.planExpiresAt
-        state.error = { kind: 'credentials', code: 'credentials.sync-failed', message: '登录信息同步到 DSH 失败，请重试或重新绑定' }
-        return
-      }
-
-      if (modelsCache.length === 0) modelsCache = Array.isArray(flag.models) ? flag.models : []
-      let modelsFetchFailure = null
-      let fetchedModels = null
-      if (modelsCache.length === 0 || flag.modelCatalogVersion !== MODEL_CATALOG_VERSION) {
-        const fetched = await fetchModels(active.accessToken)
-        if (fetched.models) {
-          const current = readBindFlag()
-          if (!current.bound || current.boundAt !== flag.boundAt) return
-          fetchedModels = fetched.models
-        } else {
-          modelsFetchFailure = fetched.failure
-        }
-      }
-      const models = fetchedModels || modelsCache
-      if (models.length === 0) {
-        // 没读到模型就不能算同步成功：以前这里拿空数组照样写路由并置 ok，
-        // 界面显示「已连接」，实际没有任何模型可用，用户无从知道卡在哪。
-        // 按失败原因报对应的 models.* 错误码，这一轮不写路由，等下轮重试。
-        const mapped = modelsFailure(modelsFetchFailure)
-        state.ok = false
-        state.lastSyncAt = now
-        state.expiresAt = active.planExpiresAt
-        state.routeConfigured = false
-        state.error = {
-          kind: 'models',
-          code: mapped.code,
-          params: mapped.params,
-          message: '没读到这个账号可用的模型，请检查网络或代理设置后重试',
-        }
-        return
-      }
-
-      const route = await ensureRoute(flag, models)
-      if (!route.ok) {
-        state.ok = false
-        state.lastSyncAt = now
-        state.expiresAt = active.planExpiresAt
-        state.routeConfigured = false
-        state.error = { kind: 'route', code: route.code || 'route.unknown', message: route.message }
-        return
-      }
-
-      if (fetchedModels) {
-        const current = readBindFlag()
-        if (!current.bound || current.boundAt !== flag.boundAt) return
-        modelsCache = fetchedModels
-        try { writeBindFlag({ ...current, models: fetchedModels, modelCatalogVersion: MODEL_CATALOG_VERSION }) } catch (err) {}
-      }
-
-      state.ok = true
-      state.lastSyncAt = now
-      state.expiresAt = active.planExpiresAt
-      state.routeConfigured = true
-      state.error = null
-
-      // 可选的额度通道：只续期本机已有的 Codex 登录文件，不创建、不参与推理。
-      // 信息栏用它查 /backend-api/wham/usage；文件不存在时模块直接返回。
-      if (!quotaKeepInFlight) {
-        quotaKeepInFlight = keepCodexQuota(CODEX_AUTH_FILE, {
-          enabled: CODEX_QUOTA_KEEP_ENABLED,
-          fetchImpl: proxyFetch,
-          log: function (message) { try { console.warn('[dsh-chatgpt-sub] ' + message) } catch (err) {} },
-        }).catch(function () { return null }).finally(function () { quotaKeepInFlight = null })
-      }
-    }
-
-    function sync() {
-      // 授权进行中时跳过这一轮：授权会保存新 session，文件模式下同步的
-      // 续期写回若插进来，可能把刚保存的新 session 覆盖回旧的。
-      // 跳过不丢状态——授权结束后 10 分钟内的下一轮同步会接上。
-      if (oauthInFlight) return Promise.resolve()
-      if (syncInFlight) return syncInFlight
-      syncInFlight = syncOnce().catch(function () {
-        state.ok = false
-        state.lastSyncAt = Date.now()
-        state.error = { kind: 'exception', code: 'sync.exception', message: '同步时出了点问题，稍后会自动再试一次' }
-      }).finally(function () { syncInFlight = null })
-      return syncInFlight
-    }
-
-    function deferred() {
-      let resolve = null
-      const promise = new Promise(function (res) { resolve = res })
-      return { promise: promise, resolve: resolve }
-    }
-
-    async function openOAuthBrowser(authorizeUrl) {
-      const shell = (ctx && ctx.shell) || ctx.get('shell')
-      if (!shell || typeof shell.run !== 'function') return false
-      const platform = typeof process !== 'undefined' && process.platform ? process.platform : ''
-      const openCmd = platform === 'darwin' ? 'open' : platform === 'win32' ? 'cmd /c start ""' : 'xdg-open'
-      const safeUrl = String(authorizeUrl).replace(/["$\\]/g, '\\$&')
-      const request = { command: openCmd + ' "' + safeUrl + '"' }
-      try {
-        const result = await shell.run(typeof shell.resolve === 'function' ? shell.resolve(request) : request)
-        return !result || result.exitCode === 0 || result.exitCode === undefined
-      } catch (err) {
-        return false
-      }
-    }
-
-    function startCallbackServer(expectedState, language) {
-      return new Promise(function (resolve, reject) {
-        const gate = deferred()
-        let accepted = false
-        const server = createServer(function (req, res) {
-          let url = null
-          try { url = new URL(req.url || '/', 'http://127.0.0.1') } catch (err) {
-            respondOAuthPage(res, 400, 'oauth.invalidAddress', language)
-            return
-          }
-          if (url.pathname !== CALLBACK_PATH) {
-            respondOAuthPage(res, 404, 'oauth.notFound', language)
-            return
-          }
-          if (url.searchParams.get('state') !== expectedState) {
-            respondOAuthPage(res, 400, 'oauth.invalidState', language)
-            return
-          }
-          if (accepted) {
-            respondOAuthPage(res, 409, 'oauth.invalidState', language)
-            return
-          }
-          accepted = true
-          const parsed = parseCallbackParams({
-            error: url.searchParams.get('error'),
-            code: url.searchParams.get('code'),
-            state: url.searchParams.get('state'),
-            client_id: url.searchParams.get('client_id'),
-            scope: url.searchParams.get('scope'),
-          })
-          if (parsed.error) {
-            respondOAuthPage(res, 400, 'error.oauth.declined', language)
-            gate.resolve({ error: parsed.error })
-            return
-          }
-          if (!parsed.code) {
-            respondOAuthPage(res, 400, 'oauth.missingCode', language)
-            gate.resolve({ error: 'missing_code' })
-            return
-          }
-          respondOAuthPage(res, 200, 'oauth.complete', language)
-          gate.resolve({ code: parsed.code, clientId: parsed.clientId })
-        })
-        server.on('error', reject)
-        server.listen(0, '127.0.0.1', function () {
-          const address = server.address()
-          const port = address && typeof address === 'object' ? address.port : 0
-          resolve({
-            server: server,
-            redirectUri: 'http://127.0.0.1:' + port + CALLBACK_PATH,
-            result: gate.promise,
-            close: function () {
-              try { server.close() } catch (err) {}
-              try { server.closeAllConnections && server.closeAllConnections() } catch (err) {}
-            },
-          })
-        })
-      })
-    }
-
-    async function runOAuthFlow(input) {
-      let callbackTimer = null
-      try {
-        const callback = await Promise.race([
-          input.listener.result,
-          new Promise(function (resolve) {
-            callbackTimer = setTimeout(function () { resolve({ timeout: true }) }, OAUTH_CALLBACK_TIMEOUT_MS)
-          }),
-        ])
-        if (callbackTimer) { clearTimeout(callbackTimer); callbackTimer = null }
-        if (!callback || callback.timeout) {
-          oauthLastError = { kind: 'timeout', code: 'oauth.timeout', message: '等了 5 分钟没等到授权结果，已取消。请再点一次「绑定 ChatGPT 账号」' }
-          return
-        }
-        if (callback.error) {
-          oauthLastError = { kind: 'declined', code: 'oauth.declined', message: '授权在浏览器里被取消了。想继续用就再点一次绑定，并在页面上允许使用套餐额度' }
-          return
-        }
-
-        const issuedClientId = callback.clientId || input.clientId
-        if (!issuedClientId || issuedClientId === DYNAMIC_CLIENT_ID) {
-          oauthLastError = { kind: 'registration', code: 'oauth.registration-incomplete', message: '授权回调里没有拿到本应用的注册信息，请重新绑定' }
-          return
-        }
-        if (input.clientId !== DYNAMIC_CLIENT_ID && callback.clientId && callback.clientId !== input.clientId) {
-          oauthLastError = { kind: 'registration', code: 'oauth.registration-mismatch', message: '这次授权返回的账号与之前保存的不一致，请重新绑定' }
-          return
-        }
-
-        const exchanged = await exchangeAuthorizationCode({
-          clientId: issuedClientId,
-          code: callback.code,
-          verifier: input.verifier,
-          redirectUri: input.listener.redirectUri,
-        }, undefined, proxyFetch)
-        if (!exchanged.ok) {
-          const mapped = exchangeFailure(exchanged.failure)
-          oauthLastError = {
-            kind: 'exchange',
-            code: mapped.code,
-            params: mapped.params,
-            message: '授权完成了，但没取到登录信息。请检查网络或代理设置后重试',
-          }
-          return
-        }
-        if (!exchanged.tokens.idToken) {
-          oauthLastError = { kind: 'id-token', code: 'oauth.id-token-invalid', message: '登录信息不完整（缺少身份令牌），请重新绑定' }
-          return
-        }
-
-        let claims = null
-        try {
-          claims = await verifyIdToken(exchanged.tokens.idToken, { clientId: issuedClientId, nonce: input.nonce }, { fetch: proxyFetch })
-        } catch (err) {
-          const mapped = idTokenFailure(err && err.failure ? err.failure : null)
-          oauthLastError = {
-            kind: 'id-token',
-            code: mapped.code,
-            params: mapped.params,
-            message: mapped.code === 'oauth.id-token-invalid'
-              ? '登录信息校验失败，请检查系统时间后重试'
-              : '校验登录信息时连不上 OpenAI，请检查网络或代理设置后重试',
-          }
-          return
-        }
-
-        if (!hasPlanUsage(exchanged.tokens.scopes)) {
-          oauthLastError = { kind: 'plan', code: 'oauth.plan-usage-missing', message: '登录成功了，但没有允许本应用使用 ChatGPT 套餐额度。请重新绑定，并在授权页允许「使用套餐额度」' }
-          return
-        }
-
-        const now = Date.now()
-        const account = accountFromIdToken(exchanged.tokens.idToken)
-        const session = {
-          version: 1,
-          clientId: issuedClientId,
-          hostId: input.hostId,
-          subject: account.subject || claims.sub,
-          email: account.email,
-          plan: account.plan,
-          planExpiresAt: account.planExpiresAt,
-          idToken: exchanged.tokens.idToken,
-          accessToken: exchanged.tokens.accessToken,
-          refreshToken: exchanged.tokens.refreshToken,
-          expiresAt: now + exchanged.tokens.expiresIn * 1000,
-          earliestRefreshAt: exchanged.tokens.earliestRefreshAt,
-          scopes: exchanged.tokens.scopes,
-          savedAt: new Date(now).toISOString(),
-        }
-        // 覆盖保存之前先留住旧 session：保存之后任何一步失败，都不能把用户
-        // 原本可用的登录陪葬。重新绑定中途失败（网络抖动、宿主没就绪）时
-        // 恢复旧 session，用户顶多是「这次没绑上」，而不是「旧的也没了」。
-        const previousSession = await readSession()
-        await saveSession(session)
-        const abandonNewSession = async function () {
-          if (previousSession) {
-            try { await saveSession(previousSession) } catch (err) {}
-          } else {
-            await deleteSession()
-          }
-        }
-
-        const fetched = await fetchModels(session.accessToken)
-        const models = fetched.models || modelsCache
-        if (!models || models.length === 0) {
-          await abandonNewSession()
-          const mapped = modelsFailure(fetched.failure)
-          oauthLastError = {
-            kind: 'models',
-            code: mapped.code,
-            params: mapped.params,
-            message: '登录成功了，但没读到这个账号可用的模型。请检查网络或代理设置后重试',
-          }
-          return
-        }
-        modelsCache = models
-
-        const previousFlag = readBindFlag()
-        const routeResult = await ensureRoute(previousFlag, models)
-        if (!routeResult.ok) {
-          await abandonNewSession()
-          oauthLastError = { kind: 'route', code: routeResult.code || 'route.unknown', message: routeResult.message }
-          return
-        }
-
-        const chosen = pickDefaultModel(models, input.previousModel)
-        let defaultModel = { ok: false, previous: null }
-        try {
-          defaultModel = await configureDefaultModel(chosen)
-          // 新路由刚写进设置，宿主的模型目录可能还没刷新；给一次短重试。
-          if (!defaultModel.ok) {
-            await new Promise(function (resolve) { setTimeout(resolve, 800) })
-            defaultModel = await configureDefaultModel(chosen)
-          }
-        } catch (err) {
-          defaultModel = { ok: false, previous: null }
-        }
-        defaultModelWarning = defaultModel.ok ? null : { kind: 'default-model', code: 'oauth.default-model-manual', message: '绑定成功，但没设为默认模型。请到「模型」设置里选一次 ChatGPT' }
-
-        if (!(await injectToken(session.accessToken))) {
-          await removeOwnedRoute({ routeOwned: true })
-          await abandonNewSession()
-          oauthLastError = { kind: 'credentials', code: 'oauth.credentials-failed', message: '绑定失败：登录信息没能交给 DSH。请重试' }
-          return
-        }
-
-        writeBindFlag({
-          bound: true,
-          clientId: issuedClientId,
-          hostId: input.hostId,
-          email: session.email,
-          plan: session.plan,
-          models: models,
-          modelCatalogVersion: fetched.models ? MODEL_CATALOG_VERSION : previousFlag.modelCatalogVersion,
-          routeOwned: true,
-          defaultModelManaged: Boolean(defaultModel.previous),
-          previousDefaultModel: defaultModel.previous,
-          credentialManaged: true,
-        })
-        state.ok = true
-        state.lastSyncAt = Date.now()
-        state.expiresAt = session.planExpiresAt
-        state.routeConfigured = true
-        state.error = defaultModelWarning
-        oauthLastError = null
-        migrationNotice = null
-      } catch (err) {
-        oauthLastError = { kind: 'exception', code: 'oauth.exception', message: '绑定时出了点问题，请重试' }
-      } finally {
-        oauthInFlight = false
-      }
-    }
-
-    async function startOAuthRpc(args) {
-      if (oauthInFlight) return { ok: false, oauthInFlight: true, error: { kind: 'in-flight', code: 'oauth.in-flight', message: '正在等你在浏览器里完成授权，请稍候' } }
-      oauthInFlight = true
-      oauthLastError = null
-      // 等在途的那轮同步先落定，免得它的续期写回与接下来保存新 session 交错。
-      if (syncInFlight) { try { await syncInFlight } catch (err) {} }
-      await ensureProxy()
-      if (!proxy) {
-        oauthInFlight = false
-        return { ok: false, error: { kind: 'proxy', code: 'proxy.start-failed', message: '本地 ChatGPT 通道没起来，请重启 DSH 再试' } }
-      }
-      const flag = readBindFlag()
-      const hostId = flag.hostId || ensureHostId()
-      const pkce = createPkcePair(randomBytes, createHash)
-      const stateValue = newState(randomBytes)
-      const nonce = randomBytes(24).toString('base64url')
-      let listener = null
-      try {
-        listener = await startCallbackServer(stateValue, args && args.language)
-      } catch (err) {
-        oauthInFlight = false
-        return { ok: false, error: { kind: 'port-busy', code: 'oauth.port-busy', params: { port: 0 }, message: '本机回调端口没起来，请重试' } }
-      }
-      const clientId = flag.clientId || DYNAMIC_CLIENT_ID
-      const authorizeUrl = buildAuthorizeUrl({
-        clientId: clientId,
-        hostId: hostId,
-        redirectUri: listener.redirectUri,
-        state: stateValue,
-        nonce: nonce,
-        codeChallenge: pkce.challenge,
-        agentNameHint: APP_NAME_HINT,
-      })
-      openOAuthBrowser(authorizeUrl).catch(function () {})
-      runOAuthFlow({
-        listener: listener,
-        verifier: pkce.verifier,
-        nonce: nonce,
-        clientId: clientId,
-        hostId: hostId,
-        previousModel: flag.models && flag.models.length > 0 ? pickDefaultModel(flag.models, null) : null,
-      }).catch(function () {
-        oauthLastError = { kind: 'exception', code: 'oauth.exception', message: '绑定时出了点问题，请重试' }
-        oauthInFlight = false
-      }).finally(function () {
-        try { listener.close() } catch (err) {}
-      })
-      return { ok: true, authorizeUrl: authorizeUrl, oauthInFlight: true }
-    }
-
-    async function unbindRpc() {
-      if (oauthInFlight) return { ok: false, error: { kind: 'in-flight', code: 'unbind.in-flight', message: '授权还在进行中，请先完成或等它超时' } }
-      try {
-        const flag = readBindFlag()
-        const session = await readSession()
-        if (session && session.refreshToken && session.clientId) {
-          await revokeRefreshToken({ clientId: session.clientId, refreshToken: session.refreshToken }, AbortSignal.timeout(10000), proxyFetch)
-        }
-        await removeOwnedRoute(flag)
-        await restoreDefaultModel(flag)
-        await clearToken()
-        await deleteSession()
-        writeBindFlag({
-          bound: false,
-          clientId: flag.clientId,
-          hostId: flag.hostId,
-          email: flag.email,
-          plan: flag.plan,
-          routeOwned: false,
-          credentialManaged: false,
-        })
-        state.ok = false
-        state.lastSyncAt = Date.now()
-        state.expiresAt = null
-        state.routeConfigured = false
-        migrationNotice = null
-        defaultModelWarning = null
-        state.error = { kind: 'unbound', code: 'unbind.done', message: '已经解除绑定' }
-        tokenInjected = null
-        // 模型缓存属于刚解掉的这段绑定：不清掉的话，下一段绑定在拉模型
-        // 失败时会拿上一个账号的模型列表兜底，张冠李戴。
-        modelsCache = []
-        return { ok: true, bound: false }
-      } catch (err) {
-        return { ok: false, error: { kind: 'exception', code: 'unbind.exception', message: '解绑失败，请重试' } }
-      }
-    }
-
-    function getStatusRpc() {
-      const flag = readBindFlag()
-      const account = flag.bound && (flag.email || flag.plan)
-        ? { email: maskEmail(flag.email), plan: planDisplayName(flag.plan) }
-        : null
-      return {
-        ok: state.ok,
-        bound: flag.bound,
-        oauthInFlight: oauthInFlight,
-        expiresAt: state.expiresAt,
-        lastSyncAt: state.lastSyncAt,
-        error: oauthLastError || state.error,
-        routeConfigured: state.routeConfigured,
-        account: account,
-      }
-    }
-
     function migrateLegacy() {
       if (existsSync(BIND_FILE)) return
       if (!existsSync(OLD_BIND_FILE)) return
@@ -1269,7 +1785,7 @@ export default {
       try { old = JSON.parse(readFileSync(OLD_BIND_FILE, 'utf8')) } catch (err) { old = null }
       if (old && old.bound === true) {
         migrationNotice = { kind: 'migrated', code: 'state.migrated', message: '旧版 Codex 登录已停用。请点「绑定 ChatGPT 账号」，用官方 Sign in with ChatGPT 重新绑定一次' }
-        try { writeBindFlag({ bound: false }) } catch (err) {}
+        try { writeBindFlagAt(FIRST_NAMES, { bound: false }) } catch (err) {}
       }
       try { unlinkSync(OLD_BIND_FILE) } catch (err) {}
       removeLegacyRoute().catch(function () {})
@@ -1313,13 +1829,26 @@ export default {
         const result = selfUpdater ? selfUpdater.rollback() : { restored: false, reason: 'disabled' }
         return Object.assign({}, await updateStatePayload(), { rollback: result })
       },
-      getCodexBridgeStatus: function () { return getStatusRpc() },
-      startCodexOAuth: function (args) { return startOAuthRpc(args) },
-      unbindCodex: function () { return unbindRpc() },
+      getCodexBridgeStatus: function () { return statusPayload() },
+      startCodexOAuth: function (args) { return startAccountOAuthRpc(args) },
+      unbindCodex: function (args) { return unbindAccountRpc(args) },
+      addCodexAccount: function (args) { return startAccountOAuthRpc(Object.assign({}, args || {}, { newAccount: true })) },
+      setAccountDefaultModel: async function (args) {
+        const target = resolveTarget(args)
+        if (!target || !args?.model) return { ok: false, error: { kind: 'account', code: 'account.unknown', message: '请指定账号与模型' } }
+        const result = await target.setDefaultModel(args.model, accountIndex.defaultAccountId === target.id)
+        return { ...result, accountId: target.id }
+      },
+      setDefaultAccount: function (args) { return setDefaultAccountRpc(args) },
+      renameAccount: function (args) { return renameAccountRpc(args) },
+      retryAccount: function (args) { const target = resolveTarget(args); return target ? target.retry() : { ok: false, error: { code: 'account.unknown' } } },
       getProxyState: function () { return proxyRuntime.getState({ refresh: true }) },
       setProxyConfig: function (args) { return proxyRuntime.setConfig(args) },
     }
-    const MUTATING = { startCodexOAuth: true, unbindCodex: true, checkUpdate: true, enterUpdatePage: true, installUpdate: true, runUpdateCheck: true, setUpdateAuto: true, rollbackUpdate: true, setProxyConfig: true }
+    const MUTATING = {
+      startCodexOAuth: true, unbindCodex: true, addCodexAccount: true, setDefaultAccount: true, setAccountDefaultModel: true, renameAccount: true, retryAccount: true,
+      checkUpdate: true, enterUpdatePage: true, installUpdate: true, runUpdateCheck: true, setUpdateAuto: true, rollbackUpdate: true, setProxyConfig: true,
+    }
 
     // 读取契约见 src/http-body.js：超限只 reject 不毁连接，413 才送得出去。
     const readBody = readRequestBody
@@ -1364,7 +1893,7 @@ export default {
                 const result = await ROUTES[method](args)
                 respond(res, 200, result)
               } catch (err) {
-                const status = (err && err.status) || 500
+                const status = Number.isInteger(err?.status) && err.status >= 400 && err.status <= 599 ? err.status : 500
                 // 413 时请求体还没读完：声明关连接，响应送达后由服务端收尾。
                 if (status === 413) { try { res.setHeader('connection', 'close') } catch (headerErr) {} }
                 respond(res, status, { error: status === 500 ? 'internal error' : String((err && err.message) || err) })
@@ -1378,9 +1907,24 @@ export default {
       }, 'dsh-chatgpt-sub: Web routes')
     }, 'dsh-chatgpt-sub: Web routes')
 
+    try {
+      if (typeof ctx.effect === 'function') {
+        ctx.effect(function () {
+          return function () {
+            for (const controller of controllers.values()) controller.close()
+          }
+        }, 'dsh-chatgpt-sub: local proxies')
+      }
+    } catch (err) {}
+
     migrateLegacy()
-    ensureProxy().then(function () { return sync() })
-    ctx.interval(sync, SYNC_INTERVAL_MS)
+    reconcileAccounts().then(async function () {
+      if (indexReadOnly) return
+      // Each account starts independently; one proxy failure never redirects traffic.
+      for (const controller of controllers.values()) controller.ensureProxy().catch(function () {})
+      await syncAll()
+    }).catch(function () {})
+    ctx.interval(syncAll, SYNC_INTERVAL_MS)
   },
 }
 
