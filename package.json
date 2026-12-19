@@ -58,6 +58,6 @@
     "react": "^18.0.0"
   },
   "devDependencies": {
-    "undici": "^7.30.5"
+    "undici": "^8.14.1"
   }
 }
