@@ -702,6 +702,10 @@ function startFakeProxy() {
   let agentCreations = 0
   const gatedUndici = {
     Agent: realUndici.Agent,
+    // Mirror the real module surface: undici 8 dispatchers need
+    // Dispatcher1Wrapper before Node's built-in fetch can use them,
+    // and outbound-proxy only wraps when the loader exposes it.
+    Dispatcher1Wrapper: realUndici.Dispatcher1Wrapper,
     ProxyAgent: class extends realUndici.ProxyAgent {
       constructor(options) { super(options); agentCreations += 1 }
     },
