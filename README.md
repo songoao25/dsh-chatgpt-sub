@@ -1,5 +1,7 @@
 # ChatGPT Subscription
 
+[![License: MITNC-1.0](https://img.shields.io/badge/License-MITNC--1.0-red.svg)](LICENSE)
+
 **English** | [**中文**](README.zh-CN.md)
 
 [![License: MIT](https://img.shields.io/github/license/SONGOAO25/dsh-chatgpt-sub)](https://github.com/SONGOAO25/dsh-chatgpt-sub/blob/main/LICENSE)
@@ -96,5 +98,7 @@ Thanks to everyone who contributed code or reported issues.
 **Feedback** [@Myblueroom](https://github.com/Myblueroom) [@zurdonman](https://github.com/zurdonman)
 
 ## License
+
+This project, like all of the author's open-source projects, is licensed under [MITNC-1.0 (MIT + No Claude)](LICENSE).
 
 [MIT](LICENSE) © 2026 SONGOAO25

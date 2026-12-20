@@ -18,7 +18,7 @@
   },
   "homepage": "https://github.com/songoao25/dsh-chatgpt-sub",
   "author": "SONGOAO25",
-  "license": "MIT",
+  "license": "SEE LICENSE IN LICENSE",
   "type": "module",
   "main": "lib/index.js",
   "exports": {
