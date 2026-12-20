@@ -1,16 +1,19 @@
 # ChatGPT 订阅
 
 [![License: MITNC-1.0](https://img.shields.io/badge/License-MITNC--1.0-red.svg)](LICENSE)
+[![GitHub stars](https://img.shields.io/github/stars/songoao25/dsh-chatgpt-sub)](https://github.com/songoao25/dsh-chatgpt-sub/stargazers)
+[![GitHub forks](https://img.shields.io/github/forks/songoao25/dsh-chatgpt-sub)](https://github.com/songoao25/dsh-chatgpt-sub/forks)
+[![Last commit](https://img.shields.io/github/last-commit/songoao25/dsh-chatgpt-sub)](https://github.com/songoao25/dsh-chatgpt-sub/commits)
+[![Issues](https://img.shields.io/github/issues/songoao25/dsh-chatgpt-sub)](https://github.com/songoao25/dsh-chatgpt-sub/issues)
+
+[English](README.md) | **简体中文**
 
 [**English**](README.md) | **中文**
 
-[![License: MIT](https://img.shields.io/github/license/SONGOAO25/dsh-chatgpt-sub)](https://github.com/SONGOAO25/dsh-chatgpt-sub/blob/main/LICENSE)
 [![Release](https://img.shields.io/github/v/release/SONGOAO25/dsh-chatgpt-sub)](https://github.com/SONGOAO25/dsh-chatgpt-sub/releases)
 [![npm 版本](https://img.shields.io/npm/v/dsh-chatgpt-sub)](https://www.npmjs.com/package/dsh-chatgpt-sub)
 [![npm 下载量](https://badgen.net/npm/dt/dsh-chatgpt-sub?label=downloads)](https://www.npmjs.com/package/dsh-chatgpt-sub)
 [![npm 月下载量](https://badgen.net/npm/dm/dsh-chatgpt-sub?label=downloads%2Fmonth)](https://www.npmjs.com/package/dsh-chatgpt-sub)
-[![GitHub 星标](https://img.shields.io/github/stars/songoao25/dsh-chatgpt-sub)](https://github.com/songoao25/dsh-chatgpt-sub/stargazers)
-[![GitHub Fork](https://img.shields.io/github/forks/songoao25/dsh-chatgpt-sub)](https://github.com/songoao25/dsh-chatgpt-sub/forks)
 
 一个 DeepSeek Harness 插件：通过 OpenAI 官方的 **Sign in with ChatGPT**（面向开源客户端的 ChatGPT 套餐额度）连接 ChatGPT 账号，在 DSH 中使用该账号可用的模型。
 
