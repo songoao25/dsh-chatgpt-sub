@@ -2,6 +2,13 @@
 
 本项目的版本记录遵循 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/) 与 [语义化版本](https://semver.org/lang/zh-CN/)。
 
+## [1.0.1](https://github.com/songoao25/dsh-chatgpt-sub/compare/v1.0.0...v1.0.1) (2026-12-24)
+
+
+### Bug Fixes
+
+* publish MITNC-1.0 license in the 1.0.1 release ([#118](https://github.com/songoao25/dsh-chatgpt-sub/issues/118)) ([605ad1b](https://github.com/songoao25/dsh-chatgpt-sub/commit/605ad1bf12741d75d7e412d4eaa54794a6093f2d))
+
 ## [1.0.0](https://github.com/songoao25/dsh-chatgpt-sub/compare/v0.12.1...v1.0.0) (2026-12-18)
 
 

@@ -1,6 +1,6 @@
 {
   "name": "dsh-chatgpt-sub",
-  "version": "1.0.0",
+  "version": "1.0.1",
   "description": "Sign in with ChatGPT (official SIWC) to use ChatGPT plan models in DSH.",
   "keywords": [
     "deepseek-harness",
