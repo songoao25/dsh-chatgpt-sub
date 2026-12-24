@@ -100,6 +100,4 @@ https://github.com/SONGOAO25/dsh-chatgpt-sub
 
 ## 许可证
 
-本项目及作者个人全部开源项目均采用 [MITNC-1.0（MIT + No Claude）](LICENSE) 许可证。
-
-[MIT](LICENSE) © 2026 SONGOAO25
+采用 [MITNC-1.0](LICENSE)（MIT + No Claude）许可：除 Anthropic, PBC 及其关联方外，任何人均可按 MIT 式条款使用。
