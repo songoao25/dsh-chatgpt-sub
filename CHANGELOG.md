@@ -2,6 +2,13 @@
 
 本项目的版本记录遵循 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/) 与 [语义化版本](https://semver.org/lang/zh-CN/)。
 
+## [1.1.0](https://github.com/songoao25/dsh-chatgpt-sub/compare/v1.0.1...v1.1.0) (2026-12-26)
+
+
+### Features
+
+* unify update routing and adapt ChatGPT login for DSH Go ([#120](https://github.com/songoao25/dsh-chatgpt-sub/issues/120)) ([3ba73d7](https://github.com/songoao25/dsh-chatgpt-sub/commit/3ba73d716fddf1067fd4605449a24c3214ca8a4c))
+
 ## [1.0.1](https://github.com/songoao25/dsh-chatgpt-sub/compare/v1.0.0...v1.0.1) (2026-12-24)
 
 
