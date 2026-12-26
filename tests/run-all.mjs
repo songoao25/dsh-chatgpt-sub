@@ -8,6 +8,8 @@ const root = dirname(fileURLToPath(new URL('../package.json', import.meta.url)))
 const files = [
   'test-update-host.mjs',
   'test-update-client.mjs',
+  'test-update-routing.mjs',
+  'test-go-surface.mjs',
   'test-self-update.mjs',
   'test-oauth-localization.mjs',
   'test-npm-verification.mjs',

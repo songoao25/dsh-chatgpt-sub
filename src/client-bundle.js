@@ -24,7 +24,7 @@ module.exports = {
     const PREFIX = '/_dsh/dsh-chatgpt-sub';
     // DSH 0.1.7 desktop host enforces POST for state-changing RPCs, even
     // when the call has no JSON arguments. Keep read-only status polling GET.
-    const MUTATING_RPC = { addCodexAccount: true, startCodexOAuth: true, unbindCodex: true, setDefaultAccount: true, renameAccount: true, setAccountDefaultModel: true, retryAccount: true, checkUpdate: true, enterUpdatePage: true, installUpdate: true, runUpdateCheck: true, setUpdateAuto: true, rollbackUpdate: true, setProxyConfig: true };
+    const MUTATING_RPC = { addCodexAccount: true, startCodexOAuth: true, unbindCodex: true, setDefaultAccount: true, renameAccount: true, setAccountDefaultModel: true, retryAccount: true, checkUpdate: true, enterUpdatePage: true, installUpdate: true, runUpdateCheck: true, setUpdateAuto: true, setUpdateSource: true, rollbackUpdate: true, setProxyConfig: true };
     function rpc(method, args) {
       const url = PREFIX + '/' + method;
       const controller = new AbortController();
@@ -103,6 +103,21 @@ module.exports = {
     var languageRuntime = createLanguageRuntime(LOCALE_NAMESPACE, LOCALES, localeService);
     var t = languageRuntime.t;
     if (typeof ctx.effect === 'function') ctx.effect(function () { return function () { languageRuntime.dispose(); }; }, 'dsh-chatgpt-sub: language preference');
+    // DSH Go 网页版 / 整页 WebView 岛留下的表面信号。与 dsh-bottom-info-bar 1.47.1 同口径：
+    // 普通桌面 DSH 三者皆无 → Go 分支完全不生效，桌面保持原布局与登录路径。
+    function dshGoSurfaceEnabled() {
+      try {
+        if (typeof document === 'undefined' || !document || !document.documentElement) return false;
+        var root = document.documentElement;
+        if (root.getAttribute('data-dsh-app-layout') !== null) return true;
+        if (root.getAttribute('data-dsh-go-island') !== null) return true;
+        var island = false;
+        try { island = typeof window !== 'undefined' && window && typeof window.DshGoIsland !== 'undefined'; } catch (err) { island = false; }
+        if (!island && typeof window !== 'undefined' && window && window.location) island = String(window.location.hash || '').indexOf('dsh-go-island=') !== -1;
+        if (island) { try { root.setAttribute('data-dsh-go-island', '1'); } catch (err) {} return true; }
+        return false;
+      } catch (err) { return false; }
+    }
     // 宿主错误：带 code 的按字典中英各一条，没有 code 的用宿主原文兜底。
     function errorText(error) {
       if (!error) return '';
@@ -270,6 +285,70 @@ module.exports = {
         @media (max-width: 600px) { .cgpt-row { align-items: flex-start; } .cgpt-controls { justify-content: flex-start; margin-left: 0; } .cgpt-overview { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
         @media (max-width: 360px) { .cgpt-accountActions > * { flex: 1 1 auto; } .cgpt-dialog { padding: 16px; } }
         @media (prefers-reduced-motion: reduce) { .cgpt-btn, .cgpt-row, .cgpt-cardDisclosure, .cgpt-collapse, .cgpt-chevronIcon, .cgpt-chevronGlyph { transition: none; } }
+        /* ---------- DSH Go 皮肤层：与 dsh-bottom-info-bar 1.47.1 同口径的 tokens 与安全区 ----------
+           门控：:root[data-dsh-app-layout]（Go 网页版）或 :root[data-dsh-go-island]（整页岛）。
+           普通桌面两个属性都不存在 → 下面所有规则不生效，桌面布局与登录路径保持不变。 */
+        :root[data-dsh-app-layout], :root[data-dsh-go-island] {
+          --dshgo-accent: #4B67B4; --dshgo-accent-soft: #DEE8FF; --dshgo-danger: #A54743; --dshgo-success: #1F7A5C;
+          --dshgo-bg-1: #F1F4FB; --dshgo-bg-2: #FAFBFE; --dshgo-surface: #FBFCFF; --dshgo-surface-low: #F6F9FE;
+          --dshgo-ink: #1E232E; --dshgo-label: #4F5562; --dshgo-muted: #646974; --dshgo-ghost: #A1A5AC;
+          --dshgo-line: rgba(30, 35, 46, 0.07);
+          --dshgo-card: rgba(255, 255, 255, 0.62); --dshgo-card-rim: rgba(255, 255, 255, 0.70);
+          --dshgo-card-bg: #FFFFFF; --dshgo-card-shadow: 0 1px 2px rgba(16, 24, 40, 0.05), 0 10px 24px -16px rgba(16, 24, 40, 0.26);
+          --dshgo-hairline: 0.5px; --dshgo-radius-card: 20px; --dshgo-radius-control: 14px;
+          --dshgo-config-page-x: 20px; --dshgo-group-gap: 24px;
+          --dshgo-control-h: 44px; --dshgo-row-h: 56px; --dshgo-safe-bottom: var(--dsh-app-inset-bottom, env(safe-area-inset-bottom, 0px));
+        }
+        :root[data-dsh-app-layout] body[data-ds-dark-theme], :root[data-dsh-go-island] body[data-ds-dark-theme] {
+          --dshgo-accent: #97B1F0; --dshgo-accent-soft: #2E3C5F; --dshgo-danger: #E69089; --dshgo-success: #7CC4A0;
+          --dshgo-bg-1: #1D222C; --dshgo-bg-2: #171920; --dshgo-surface: #232730; --dshgo-surface-low: #232730;
+          --dshgo-ink: #E6E9F0; --dshgo-label: #B6BBC5; --dshgo-muted: #9A9EA9; --dshgo-ghost: #656971;
+          --dshgo-line: rgba(230, 233, 240, 0.08);
+          --dshgo-card: rgba(255, 255, 255, 0.05); --dshgo-card-rim: rgba(255, 255, 255, 0);
+          --dshgo-card-bg: #232730; --dshgo-card-shadow: none;
+        }
+        :root[data-dsh-app-layout] .cgpt-page, :root[data-dsh-go-island] .cgpt-page {
+          --cgpt-card-fill: var(--dshgo-card); --cgpt-card-stroke: var(--dshgo-line);
+          --cgpt-card-radius: var(--dshgo-radius-card, 20px);
+          --cgpt-card-pad-block: 16px; --cgpt-card-pad-inline: 16px;
+          --cgpt-card-gap: 8px; --cgpt-section-gap: 20px; --cgpt-inner-gap: 10px;
+          --cgpt-title-size: 17px; --cgpt-title-line: 24px; --cgpt-desc-size: 13px; --cgpt-desc-line: 19px;
+          --cgpt-row-label-size: 15px; --cgpt-row-label-line: 22px; --cgpt-row-hint-size: 13px; --cgpt-row-hint-line: 19px;
+          --cgpt-input-height: 44px;
+          --dsw-alias-label-primary: var(--dshgo-ink); --dsw-alias-label-secondary: var(--dshgo-label); --dsw-alias-label-tertiary: var(--dshgo-muted);
+          --dsw-alias-border-l3: var(--dshgo-line); --dsw-alias-border-l4: var(--dshgo-line);
+          --dsw-alias-interactive-bg-hover: color-mix(in srgb, var(--dshgo-ink) 6%, transparent);
+          --dsw-alias-settings-card-fill: var(--dshgo-card); --dsw-alias-settings-card-stroke: var(--dshgo-line);
+          --dsw-alias-bg-layer-1: var(--dshgo-surface-low); --dsw-alias-bg-layer-2: var(--dshgo-card-bg);
+          --dsw-alias-state-business-primary: var(--dshgo-accent); --dsw-alias-brand-primary: var(--dshgo-accent);
+          --dsw-alias-state-error-primary: var(--dshgo-danger); --dsw-alias-state-success-primary: var(--dshgo-success);
+          --dsw-radius-xl: var(--dshgo-radius-card, 20px); --dsw-radius-md: 12px; --dsw-radius-sm: 10px;
+          box-sizing: border-box; width: 100%; max-width: 100%; min-width: 0; margin: 0 auto;
+          padding: 16px var(--dshgo-config-page-x, 20px) calc(24px + var(--dshgo-safe-bottom, 0px));
+          gap: var(--dshgo-group-gap, 24px); border-radius: 0; overflow-x: clip;
+          background: linear-gradient(180deg, var(--dshgo-bg-1), var(--dshgo-bg-2)); color: var(--dshgo-ink);
+        }
+        :root[data-dsh-app-layout] .cgpt-card, :root[data-dsh-go-island] .cgpt-card { border: var(--dshgo-hairline, 0.5px) solid var(--dshgo-line); border-radius: var(--dshgo-radius-card, 20px); background: var(--dshgo-card); box-shadow: inset 0 0 0 0.5px var(--dshgo-card-rim); padding: 12px 16px; }
+        :root[data-dsh-app-layout] .cgpt-btn, :root[data-dsh-go-island] .cgpt-btn { min-height: var(--dshgo-control-h, 44px); height: auto; padding: 0 14px; border-radius: var(--dshgo-radius-control, 14px); font-size: 14px; font-weight: 600; }
+        :root[data-dsh-app-layout] .cgpt-cardDisclosure, :root[data-dsh-go-island] .cgpt-cardDisclosure { min-height: var(--dshgo-row-h, 56px); }
+        :root[data-dsh-app-layout] .cgpt-row, :root[data-dsh-go-island] .cgpt-row { min-height: var(--dshgo-row-h, 56px); align-items: center; gap: 12px; padding: 10px; border-radius: 12px; }
+        :root[data-dsh-app-layout] .cgpt-accountToolbar > button, :root[data-dsh-go-island] .cgpt-accountToolbar > button { flex: none; }
+        :root[data-dsh-app-layout] .cgpt-overview, :root[data-dsh-go-island] .cgpt-overview { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+        :root[data-dsh-app-layout] .cgpt-accountGrid, :root[data-dsh-go-island] .cgpt-accountGrid { grid-template-columns: minmax(0, 1fr); }
+        :root[data-dsh-app-layout] .cgpt-account, :root[data-dsh-go-island] .cgpt-account { padding: 16px; border-radius: 16px; background: var(--dshgo-card); }
+        :root[data-dsh-app-layout] .cgpt-accountActions > *, :root[data-dsh-go-island] .cgpt-accountActions > * { min-height: var(--dshgo-control-h, 44px); flex: 1 1 auto; }
+        :root[data-dsh-app-layout] .cgpt-language, :root[data-dsh-app-layout] .cgpt-input, :root[data-dsh-go-island] .cgpt-language, :root[data-dsh-go-island] .cgpt-input { min-height: 44px; height: auto; font-size: 15px; border-radius: 12px; }
+        :root[data-dsh-app-layout] .cgpt-dialog, :root[data-dsh-go-island] .cgpt-dialog { width: 100%; max-width: 100%; max-height: calc(100dvh - 32px - var(--dshgo-safe-bottom, 0px)); border-radius: 24px; padding-bottom: calc(20px + var(--dshgo-safe-bottom, 0px)); }
+        :root[data-dsh-app-layout] .cgpt-modalBackdrop, :root[data-dsh-go-island] .cgpt-modalBackdrop { align-items: end; padding: 16px 12px calc(16px + var(--dshgo-safe-bottom, 0px)); }
+        :root[data-dsh-app-layout] .cgpt-alert--go, :root[data-dsh-go-island] .cgpt-alert--go { display: block; width: 100%; margin: 0; padding: 10px 12px; border-radius: 12px; background: var(--dshgo-accent-soft); color: var(--dshgo-ink); font-size: 13px; line-height: 19px; overflow-wrap: anywhere; }
+        @media (max-width: 360px) {
+          :root[data-dsh-app-layout] .cgpt-page, :root[data-dsh-go-island] .cgpt-page { padding-left: 12px; padding-right: 12px; }
+          :root[data-dsh-app-layout] .cgpt-card, :root[data-dsh-go-island] .cgpt-card { padding-left: 12px; padding-right: 12px; }
+          :root[data-dsh-app-layout] .cgpt-row, :root[data-dsh-go-island] .cgpt-row { gap: 8px; }
+        }
+        @media (min-width: 600px) {
+          :root[data-dsh-app-layout] .cgpt-page, :root[data-dsh-go-island] .cgpt-page { max-width: 720px; padding-top: 24px; padding-bottom: calc(40px + var(--dshgo-safe-bottom, 0px)); }
+        }
       `;
       document.head.appendChild(style);
     }
@@ -503,13 +582,63 @@ module.exports = {
         // 不落地，点了「安装」也不会装 —— 卡头直接说明白，并把安装按钮收掉，免得点了没反应。
         var managed = state.installOwner && state.installOwner.selfUpdateAllowed === false;
         var managedSpec = managed && state.installOwner.spec ? state.installOwner.spec : '';
+        // 双通道 / 宿主托管状态（host 侧从 update-kit 的 route + install-owner 得出）：
+        //   officialActive：用户显式切到 DSH 官方更新页 → 只读；
+        //   hostAutoMode：默认来源，registry 安装由本插件调度宿主 updateBundle → 只读；
+        //   hostGitMode：固定 commit Git 由 DSH 插件页手动更新 → 只读；
+        //   其余才是本插件自更新（仍受 install-owner 闸门约束）。
+        var officialAvailable = state.managedByHost === true;
+        var officialActive = officialAvailable && state.updateSource === 'official';
+        var hostAutoMode = officialAvailable && !officialActive && state.hostAuto === true;
+        var hostGitMode = officialAvailable && !officialActive && state.hostManagedGit === true;
+        var hostReadOnly = officialActive || hostAutoMode || hostGitMode;
+        var sourceDesc = officialActive
+          ? t('ui.updateSourceOfficialShort')
+          : officialAvailable ? t('ui.updateSourceDesc')
+            : managed ? t('ui.updateSourcePinned', { spec: managedSpec })
+              : state.disabled ? t('ui.updateSourceLocal') : t('ui.updateSourceUnavailable');
+        var sourceRow = h('div', { className: 'cgpt-row', key: 'source' },
+          hList('div', { className: 'cgpt-rowText' }, [
+            h('div', { className: 'cgpt-rowTitle' }, t('ui.updateSourceTitle')),
+            h('div', { className: 'cgpt-rowDesc' }, sourceDesc),
+          ]),
+          officialAvailable ? hList('div', { className: 'cgpt-controls' }, [
+            cgptMode({
+              key: 'sources',
+              id: 'cgpt-update-source',
+              label: t('ui.updateSourceTitle'),
+              value: officialActive ? 'official' : 'self',
+              disabled: !!phase,
+              options: [
+                { value: 'self', label: t('ui.updateSourceSelf') },
+                { value: 'official', label: t('ui.updateSourceOfficial') },
+              ],
+              onChange: function (source) {
+                var next = source === 'official' ? 'official' : 'self';
+                if ((next === 'official') === officialActive) return;
+                action('setUpdateSource', { source: next }, 'source');
+              },
+            }),
+          ]) : null);
         // 方向由 host 判定（见 updateStatePayload）：update = 磁盘已是新版待重启；rollback = 用户点过回滚、
         // 磁盘比运行版本旧；downgrade = 磁盘比运行版本旧，但不是用户回滚的（插件被外部装成了旧版）。
         // 三者都只有重启才生效，但说法必须分开：把外部降级说成「已回滚」既冤枉用户又让人看不懂。
         var restartKind = cgptRestartKind(state);
         // 卡头摘要 = 状态结论一句话（一级卡头的说明位），正文只补事实与动作，不再重复结论。
         var summary = t(latest ? 'ui.updateUpToDate' : 'ui.updateErrorCheckFailed');
-        if (state.disabled) summary = t('ui.updateDisabled');
+        if (officialActive) summary = t('ui.updateSourceOfficialActive');
+        else if (hostGitMode) summary = t('ui.updateHostGitTitle');
+        else if (hostAutoMode) {
+          if (state.disabled) summary = t('ui.updateDisabled');
+          else if (phase === 'install') summary = t('ui.updateInstalling', { version: shown(latest) });
+          else if (restartKind === 'update') summary = t('ui.updatePendingRestart', { version: shown(state.diskVersion) });
+          else if (restartKind === 'rollback') summary = t('ui.updateRolledBack', { version: shown(state.diskVersion) });
+          else if (restartKind === 'downgrade') summary = t('ui.updateDowngradePending', { version: shown(state.diskVersion), running: shown(state.runningVersion) });
+          else if (state.lastError) summary = t('ui.updateFailed');
+          else if (state.available && latest) summary = t('ui.updateAutoPending', { version: latest });
+          else if (!latest) summary = t('ui.updateErrorCheckFailed');
+          else summary = t('ui.updateUpToDate');
+        } else if (state.disabled) summary = t('ui.updateDisabled');
         else if (phase === 'install') summary = t('ui.updateInstalling', { version: shown(latest) });
         else if (restartKind === 'update') summary = t('ui.updatePendingRestart', { version: shown(state.diskVersion) });
         else if (restartKind === 'rollback') summary = t('ui.updateRolledBack', { version: shown(state.diskVersion) });
@@ -529,7 +658,9 @@ module.exports = {
         var badges = [];
         if (!state.disabled && state.lastError) badges.push(cgptPill({ key: 'pill-failed', tone: 'danger', children: t('ui.updateFailedBadge') }));
         else if (!state.disabled && state.pendingRestart) badges.push(cgptPill({ key: 'pill-restart', tone: 'neutral', children: t('ui.updateRestartBadge') }));
-        var buttons = state.disabled ? null : [cgptButton({ key: 'check', disabled: !!phase, onClick: check, children: t(phase === 'check' ? 'ui.updateChecking' : 'ui.updateCheckNow') })];
+        // 官方页 / 宿主托管 registry / 固定 commit Git：只读状态，不摆本地安装与回滚按钮。
+        // 只有本插件自更新模式保留原来的检查、确认安装、自动/手动、回滚/放行按钮。
+        var buttons = state.disabled || hostReadOnly ? null : [cgptButton({ key: 'check', disabled: !!phase, onClick: check, children: t(phase === 'check' ? 'ui.updateChecking' : 'ui.updateCheckNow') })];
         if (buttons && state.available && latest && !held && !managed && !state.pendingRestart) buttons.push(cgptButton({ key: 'install', disabled: !!phase, onClick: function () { confirmInstall(latest, false); }, children: t('ui.updateInstallNow', { version: latest }) }));
         // 状态行说明 = 页面级事实（更新不动登录信息）+ 版本事实清单；上次动作失败时
         // 错误详情跟在事实后面（原生 failure/reason 形态），不再单独占一行。
@@ -537,13 +668,21 @@ module.exports = {
         if (!state.disabled) stateDescNodes.push(h('div', { className: 'cgpt-rowDesc', key: 'intro' }, t('ui.versionAndUpdateDesc')));
         stateDescNodes.push(h('div', { className: 'cgpt-rowDesc', key: 'facts' }, facts.join(' · ')));
         if (!state.disabled && managed) stateDescNodes.push(h('div', { className: 'cgpt-rowDesc', key: 'managed' }, t('ui.updateManagedByPackageManagerWhy', { spec: managedSpec })));
+        if (hostAutoMode) stateDescNodes.push(h('div', { className: 'cgpt-rowDesc', key: 'auto-managed' }, t('ui.updateAutoManaged')));
+        if (hostGitMode) stateDescNodes.push(h('div', { className: 'cgpt-rowDesc', key: 'git-managed' }, t('ui.updateHostGitNotice')));
         if (state.disabled) stateDescNodes.push(h('div', { className: 'cgpt-rowDesc', key: 'why' }, t('ui.updateDisabledWhy')));
         if (!state.disabled && state.lastError) {
           var failureKeys = { 'incomplete-download': 'ui.updateErrorIncompleteDownload', 'integrity-mismatch': 'ui.updateErrorIntegrityMismatch', 'download-failed': 'ui.updateErrorDownloadFailed', 'too-large': 'ui.updateErrorTooLarge', 'payload-mismatch': 'ui.updateErrorPayloadMismatch', 'payload-unsafe': 'ui.updateErrorPayloadUnsafe', 'check-failed': 'ui.updateErrorCheckFailed' };
           stateDescNodes.push(h('div', { className: 'cgpt-alert cgpt-alert--error', role: 'alert', key: 'failure' }, h('span', { className: 'cgpt-alertText' }, t(failureKeys[state.lastErrorKind] || 'ui.updateErrorUnknown'))));
         }
-        content.push(row('state', t('ui.updateStateTitle'), null, badges.concat(buttons), stateDescNodes));
-        if (!state.disabled) {
+        if (officialActive) {
+          // 用户显式选了 DSH 官方更新：只留来源切换与说明，不再提供本插件检查/安装/回滚。
+          content.push(sourceRow);
+        } else {
+          content.push(sourceRow);
+          content.push(row('state', t('ui.updateStateTitle'), null, badges.concat(buttons), stateDescNodes));
+        }
+        if (!officialActive && !state.disabled && !hostAutoMode && !hostGitMode) {
           // 原生分段控件是 tablist：每个 tab 的 aria-controls 指向 <id>-<value>-panel。
           // 说明本身充当 panel（放在行的文字列里，非选中项 hidden），页面上不留悬空引用。
           var modeValue = state.autoUpdate === false ? 'manual' : 'auto';
@@ -813,6 +952,9 @@ module.exports = {
     }
 
     function SubscriptionPage(props) {
+      // DSH Go 不启动本插件的本机回调 + 打开外部浏览器登录；检测到 Go 表面时禁用所有登录入口，
+      // 保留已有账号的查看、默认账号切换、模型选择、改名/详情/解绑等操作。
+      var goSurface = dshGoSurfaceEnabled();
       var statusPair = React.useState(null), status = statusPair[0], setStatus = statusPair[1];
       var languageState = React.useState(0);
       var languageErrorState = React.useState(null);
@@ -882,9 +1024,12 @@ module.exports = {
         return action(method, args, key).then(function (result) { if (result && active.current) return load(); return null; });
       }
       function authorize(accountId) {
+        if (goSurface) return Promise.resolve(null);
         if (oauthLock.current || entries(status).some(function (account) { return account.oauthInFlight; })) return Promise.resolve(null);
         oauthLock.current = accountId; oauthStarting.current = true; setOauthAccount(accountId);
-        return action('startCodexOAuth', { accountId: accountId, language: languageRuntime.locale() }, accountId).then(function (result) {
+        var oauthArgs = { accountId: accountId, language: languageRuntime.locale() };
+        if (goSurface) oauthArgs.surface = 'go';
+        return action('startCodexOAuth', oauthArgs, accountId).then(function (result) {
           oauthStarting.current = false;
           if (!active.current) return;
           if (!result) { oauthLock.current = null; setOauthAccount(null); return; }
@@ -900,8 +1045,11 @@ module.exports = {
             if (result && active.current) setDialog(null);
           });
         } else {
+          if (goSurface) return;
           if (oauthLock.current) return;
-          action('addCodexAccount', { displayName: value, language: languageRuntime.locale() }, '__add').then(function (result) {
+          var addArgs = { displayName: value, language: languageRuntime.locale() };
+          if (goSurface) addArgs.surface = 'go';
+          action('addCodexAccount', addArgs, '__add').then(function (result) {
             if (!result || !active.current) return;
             var accountId = result.accountId || (result.account && result.account.id) || result.id;
             setDialog(null);
@@ -1049,7 +1197,8 @@ module.exports = {
               onClick: function () { change('retryAccount', { accountId: account.id }, account.id); }, children: t('accounts.retryAccount') }) : null,
             !isDefault(account) ? cgptButton({ key: 'default:' + account.id, ariaLabel: t('accounts.makeDefault') + ' · ' + label, disabled: busy || !account.bound,
               onClick: function () { change('setDefaultAccount', { accountId: account.id }, account.id); }, children: t('accounts.makeDefault') }) : null,
-            cgptButton({ key: 'reauth:' + account.id, ariaLabel: t('ui.rebind') + ' · ' + label, disabled: busy || oauthBusy,
+            cgptButton({ key: 'reauth:' + account.id, ariaLabel: t('ui.rebind') + ' · ' + label, disabled: busy || oauthBusy || goSurface,
+              title: goSurface ? t('ui.goLoginDisabled') : undefined,
               onClick: function () { authorize(account.id); }, children: t('ui.rebind') }),
             cgptButton({ key: 'rename:' + account.id, ariaLabel: t('accounts.rename') + ' · ' + label, disabled: busy,
               onClick: function () { openName('rename', account); }, children: t('accounts.rename') }),
@@ -1074,9 +1223,11 @@ module.exports = {
             h('span', { id: 'cgpt-binding-title', className: 'cgpt-cardTitle', role: 'heading', 'aria-level': 2 }, t('ui.bindingCardTitle')),
             h('div', { className: 'cgpt-cardDesc' }, bindingHeadDesc),
           ]),
-          status ? cgptButton({ key: 'add-account', ariaLabel: t('accounts.add'), disabled: oauthBusy || !!pending.__add,
-            onClick: function () { openName('add'); }, children: t('accounts.add') }) : null,
+          status ? cgptButton({ key: 'add-account', ariaLabel: t('accounts.add'), disabled: oauthBusy || !!pending.__add || goSurface,
+            title: goSurface ? t('ui.goLoginDisabled') : undefined,
+            onClick: function () { if (!goSurface) openName('add'); }, children: t('accounts.add') }) : null,
         ]),
+        goSurface ? h('div', { className: 'cgpt-alert cgpt-alert--go', role: 'status', key: 'go-login-notice' }, t('ui.goLoginNotice')) : null,
         status ? hList('dl', { className: 'cgpt-overview', 'aria-label': t('accounts.overview') }, ['total', 'connected', 'healthy', 'attention'].map(function (key) {
           return h('div', { className: 'cgpt-stat', key: key }, h('dt', null, t('accounts.' + key)), h('dd', null, counts[key] || 0));
         })) : null,

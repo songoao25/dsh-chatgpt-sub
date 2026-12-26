@@ -35,6 +35,7 @@
     "README.md",
     "README.zh-CN.md",
     "docs/INSTALL.md",
+    "docs/UPDATE-KIT.md",
     "docs/DETAIL.md",
     "docs/DETAIL.zh.md",
     "docs/DETAIL.zh-Hant.md",
@@ -53,6 +54,13 @@
       "platform": "web",
       "inject": []
     }
+  },
+  "dshGo": {
+    "v": 1,
+    "minApp": "1.0.9",
+    "title": { "zh": "ChatGPT 订阅", "en": "ChatGPT Subscription" },
+    "icon": "chat",
+    "contributes": {}
   },
   "peerDependencies": {
     "react": "^18.0.0"

@@ -46,15 +46,20 @@ try {
     return { status: response.status, data: await response.json() };
   };
   const initial = await request('getUpdateState');
-  assert.equal(initial.data.disabled, undefined, 'real installed fixture enables updates');
+  assert.equal(initial.data.disabled, false, 'real installed fixture enables updates');
   assert.equal(initial.data.runningVersion, '0.4.0');
   assert.equal(initial.data.autoUpdate, true);
   assert.equal(initial.data.restartKind, null, 'disk equals running at boot: nothing to restart');
   assert.ok('restartDirection' in initial.data, 'compat field for pages built before the three-way kind');
-  for (const method of ['checkUpdate', 'enterUpdatePage', 'installUpdate', 'setUpdateAuto', 'rollbackUpdate', 'runUpdateCheck', 'setProxyConfig']) assert.equal((await request(method)).status, 405, method + ' requires POST');
+  for (const method of ['checkUpdate', 'enterUpdatePage', 'installUpdate', 'setUpdateAuto', 'setUpdateSource', 'rollbackUpdate', 'runUpdateCheck', 'setProxyConfig']) assert.equal((await request(method)).status, 405, method + ' requires POST');
   authorized = false;
   assert.equal((await request('installUpdate', {})).status, 401, 'official authentication boundary applies to updates');
   authorized = true;
+  const goBlocked = await request('startCodexOAuth', { accountId: 'acct-1', language: 'en', surface: 'go' });
+  assert.equal(goBlocked.data.ok, false, 'Go must not start the local callback OAuth flow');
+  assert.equal(goBlocked.data.error.code, 'oauth.go-app-login');
+  const sourceWithoutHost = await request('setUpdateSource', { source: 'official' });
+  assert.equal(sourceWithoutHost.data.updateSource, 'self', 'official source requires a host-managed install');
   assert.equal((await request('enterUpdatePage', {})).data.deferredUntilRestart, true);
   remoteVersion = '0.5.0';
   const checked = await request('checkUpdate', {});
@@ -81,7 +86,7 @@ try {
   const clientRpc = new Function('fetch', 'window', 'AbortController', "const PREFIX = '/test';\n" + rpcSource + '\nreturn rpc;')(
     async (url, options) => { sent.push({ url, options }); return new Response('{}'); },
     { setTimeout: () => 1, clearTimeout() {} }, AbortController);
-  for (const method of ['startCodexOAuth', 'unbindCodex', 'checkUpdate', 'enterUpdatePage', 'installUpdate', 'setUpdateAuto', 'rollbackUpdate', 'runUpdateCheck']) {
+  for (const method of ['startCodexOAuth', 'unbindCodex', 'checkUpdate', 'enterUpdatePage', 'installUpdate', 'setUpdateAuto', 'setUpdateSource', 'rollbackUpdate', 'runUpdateCheck']) {
     await clientRpc(method, { enabled: false });
     assert.equal(sent.at(-1).options.method, 'POST', 'client transport must match host: ' + method);
     assert.deepEqual(JSON.parse(sent.at(-1).options.body), { enabled: false });
