@@ -1,6 +1,6 @@
 {
   "name": "dsh-chatgpt-sub",
-  "version": "1.0.1",
+  "version": "1.1.0",
   "description": "Sign in with ChatGPT (official SIWC) to use ChatGPT plan models in DSH.",
   "keywords": [
     "deepseek-harness",
@@ -58,7 +58,10 @@
   "dshGo": {
     "v": 1,
     "minApp": "1.0.9",
-    "title": { "zh": "ChatGPT 订阅", "en": "ChatGPT Subscription" },
+    "title": {
+      "zh": "ChatGPT 订阅",
+      "en": "ChatGPT Subscription"
+    },
     "icon": "chat",
     "contributes": {}
   },
