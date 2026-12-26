@@ -71,7 +71,9 @@ Authorization and model requests communicate with official OpenAI endpoints. Tok
 
 One caveat about those numeric windows: they are read through an internal usage endpoint used by OpenAI's own Codex client. That endpoint is not publicly documented, and OpenAI may change or close it at any time. If you would rather not rely on it, do not sign in to Codex CLI (or delete `~/.codex/auth.json`) — the info bar will then show plan and expiry only. The plugin refreshes the Codex login conservatively, only when the file has been untouched for a while, and you can turn that keep-alive off entirely with `DSH_CHATGPT_CODEX_QUOTA_KEEP=off`.
 
-Explicit unbinding removes only the selected account's active credentials and route, retaining its registration metadata and the installation identifier. Stopping, restarting or uninstalling closes local proxies and retains account storage for reinstall recovery. Unbind accounts individually before uninstalling if you want to sign them out. The plugin refreshes each account independently. Under **Version and updates**, automatic updates (default) check npm when DSH starts, verify and replace the plugin files, then take effect after a restart. Manual mode checks without installing; installation asks for confirmation. Failed updates restore the previous files, and settings offer rollback when needed. Local checkout and linked installs require a code update and rebuild; see [docs/INSTALL.md](docs/INSTALL.md).
+Explicit unbinding removes only the selected account's active credentials and route, retaining its registration metadata and the installation identifier. Stopping, restarting or uninstalling closes local proxies and retains account storage for reinstall recovery. Unbind accounts individually before uninstalling if you want to sign them out. The plugin refreshes each account independently.
+
+**Version and updates** defaults to **Plugin auto**: for an npm-registry install, this plugin's scheduler calls DSH's update engine (`listVersions` → `updateBundle`), so DSH keeps the profile and lockfile in sync without rewriting package files locally. A pinned-commit Git install and the explicitly selected **DSH official** source are read-only and point to the DSH Plugins page. GitHub branches and older hosts that DSH cannot manage fall back to the bundled self-updater, subject to the install-owner gate: pinned Git/exact/tag specs and `link:`/source installs are never rewritten. Self-update mode keeps check, confirmed install, auto/manual, backup and rollback; host/official updates use DSH's own failure recovery. Source or linked installs must be updated through their original install method; see [docs/INSTALL.md](docs/INSTALL.md).
 
 ## Uninstall and roll back
 
@@ -80,6 +82,12 @@ Remove the plugin from the desktop app's **Plugins** page, or use `dsh plugin --
 ## Languages
 
 The plugin includes English, Simplified and Traditional Chinese, Japanese, Korean, Spanish, Portuguese, French, German, Italian, Russian, Hindi and Indonesian. It follows DSH’s language by default. Choose **Language** on this plugin’s settings page to use a different language independently; the choice is saved in this browser. Regional variants such as Spanish (Mexico) and Portuguese (Brazil) use the corresponding built-in language. Unsupported languages fall back to English.
+
+## DSH Go
+
+The plugin ships `dshGo` metadata and enables its Go skin from the `data-dsh-app-layout` / `data-dsh-go-island` signals: page padding, bottom safe area, larger touch targets, a single-column account grid and narrow-screen wrapping. Ordinary desktop DSH has none of these signals, so its layout and sign-in flow are unchanged.
+
+ChatGPT authorization on DSH Go belongs to the App's account page. This plugin does not start a local callback server or open an external browser login there (that path is broken on Go). **Add account** and **Re-authorize** are disabled with an explanation; viewing existing accounts, switching the default account, choosing models and viewing details still work. To sign in a new account, use the DSH Go account page.
 
 ## Development
 

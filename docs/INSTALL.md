@@ -83,7 +83,16 @@ dsh --profile web --dump-config | grep dsh-chatgpt-sub
 
 ## 更新
 
-在插件页的**版本与更新**里选择自动更新（默认）或手动更新。自动更新在 DSH 启动时检查 npm、校验并替换插件文件，重启后生效；手动检查只查询版本，安装前会弹出确认。更新失败自动恢复旧文件，需要时可以回滚；登录和绑定信息保留。设置页会显示运行版本、最新版本、上次检查时间以及是否需要重启。
+在插件页的**版本与更新**里，默认来源是「本插件自动更新」：
+
+- **registry 安装**：本插件定时调用 DSH 官方更新引擎（`listVersions` → `updateBundle`），profile/lock 一并由宿主同步；更新卡只读，不提供本地安装或回滚按钮。
+- **固定 commit 的 Git 安装**：DSH 不提供自动版本列表，更新卡只读并指向 DSH 插件页手动更新。
+- **GitHub 分支 / 旧宿主**：宿主不能管理的安装才回退到内置自更新引擎；被 `install-owner` 判为包管理器固定来源（`github:`、`git+`、精确版本、非 `latest` tag）或 `link:`/源码安装时拒绝写文件。回退模式下保留检查、自动/手动、确认安装、备份和回滚。
+- **DSH 官方更新**：显式切换后本插件不再自动检查或替换文件，只保留来源切换和说明，请到 DSH 插件页操作。
+
+更新状态、日志和备份保存在本端 `DSH_HOME` 下的 `dsh-chatgpt-sub/`（默认 `~/.dsh/dsh-chatgpt-sub/`；`DSH_CHATGPT_DATA_DIR` 可覆盖）。本机标识保存在 `~/.dsh/dsh-chatgpt-sub/host-id`。官方推理不使用 `~/.codex/auth.json`；但为了信息栏的额度窗口，文件已存在时插件会续期它（不创建、不改结构、不用于推理）。
+
+**DSH Go**：登录由 App 的账号页统一处理。插件在 Go 表面（`data-dsh-app-layout` / `data-dsh-go-island`）禁用「添加账号」「重新绑定」和本地回调/外部浏览器登录，并在页面内说明原因；已有账号查看、默认账号切换、模型选择仍可用。登录新账号请到 DSH Go 的账号页。
 
 更新状态、日志和备份保存在本端 `DSH_HOME` 下的 `dsh-chatgpt-sub/`（默认 `~/.dsh/dsh-chatgpt-sub/`；`DSH_CHATGPT_DATA_DIR` 可覆盖）。本机标识保存在 `~/.dsh/dsh-chatgpt-sub/host-id`。官方推理不使用 `~/.codex/auth.json`；但为了信息栏的额度窗口，文件已存在时插件会续期它（不创建、不改结构、不用于推理）。源码和链接安装不自动替换文件，仍按下面的方法更新；自动/手动更新都依赖 npm 上的公开版本（`dsh-chatgpt-sub` 自 0.5.1 起已公开）。
 
@@ -91,8 +100,8 @@ dsh --profile web --dump-config | grep dsh-chatgpt-sub
 
 | 你的安装方式 | 更新命令 |
 |---|---|
-| 包名 `dsh-chatgpt-sub`（插件页或命令行） | 使用插件页的「版本与更新」，更新后重启 DSH |
-| 仓库地址（插件页或命令行） | 使用插件页的「版本与更新」；旧版本无更新入口时，在插件页移除后重新添加仓库地址，然后重启 DSH |
+| 包名 `dsh-chatgpt-sub`（npm registry 安装） | 使用插件页的「版本与更新」默认「本插件自动更新」；由 DSH 更新引擎落盘并同步 profile/lock，更新后重启 DSH |
+| 仓库地址（GitHub 分支/固定 commit，插件页或命令行） | 不会被本插件直接覆盖（install-owner 判定为包管理器固定来源）；请卸载后改装 npm registry 版本，并在 DSH 插件页更新 |
 | `link:`（一键脚本或本地代码） | 见下方三步 |
 
 `link:` 安装更新时要**三步一起做**：拉代码 → 切到默认分支 → 重新构建：
@@ -106,7 +115,8 @@ node scripts/build.mjs
 
 - **别只用 `git pull`**：本地开发分支从没推到远端时它会直接失败（`no such ref was fetched`）；而且 `link:` 安装加载的是构建产物 `lib/`，只拉代码不重建，重启后跑的还是旧代码。
 - 三条命令都是 `--ff-only` / 非破坏性的：工作区不干净或分支上有本地提交时，git 会拒绝执行，而不是覆盖你的改动。
-- **本地副本不自动替换文件**：源码和 `link:` 安装需要手动拉取并构建。普通安装按插件页选择的自动或手动更新方式执行。
+- **本地副本不自动替换文件**：源码和 `link:` 安装需要手动拉取并构建。
+- **GitHub spec 不会由本插件自更新**：`github:`/`git+`/固定 commit、精确版本和非 latest tag 都会被包管理器还原；想获得自动更新，请改用 npm registry 安装。
 
 ## 卸载
 

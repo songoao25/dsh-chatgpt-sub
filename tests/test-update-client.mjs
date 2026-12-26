@@ -84,6 +84,7 @@ function harness(options = {}) {
   }
   return {
     calls, prompts, timers, handlers, render, button,
+    hasButton: key => nodes().some(node => node.tag === 'button' && node.props.key === key),
     text: () => nodes().filter(node => typeof node === 'string').join('\n'),
     mutations: () => mutations,
     count: method => calls.filter(call => call.method === method).length,
@@ -283,6 +284,65 @@ await check('宿主还是旧版（只有 restartDirection）：按回滚记录�
   assert.match(external.text(), /ui\.updateDowngradePending/)
   assert.doesNotMatch(external.text(), /ui\.updateRolledBack/)
   external.unmount()
+})
+
+const hosted = { ...initial, latest: '0.5.0', available: true, managedByHost: true, officialAvailable: true, hostAuto: true, hostManagedGit: false, updateSource: 'self', updateSourceRequested: 'self', rollbackSupported: false, lastCheckAt: Date.now(), lastError: null, lastErrorKind: null, installOwner: { owner: 'self', reason: null, spec: '^1.0.0', selfUpdateAllowed: true } }
+
+await check('宿主托管的 registry 默认自动更新：只读、无本地安装回滚按钮，可切换官方来源', async () => {
+  const app = await mounted({ handlers: {
+    getUpdateState: () => hosted,
+    setUpdateSource: ({ source }) => ({ ...hosted, updateSource: source, updateSourceRequested: source, hostAuto: source === 'self' }),
+  } })
+  assert.match(app.text(), /ui\.updateAutoPending/)
+  assert.match(app.text(), /ui\.updateAutoManaged/)
+  assert.equal(app.hasButton('check'), false)
+  assert.equal(app.hasButton('install'), false)
+  assert.equal(app.hasButton('rollback'), false)
+  assert.ok(app.button('official'), 'source switch must stay available')
+  app.button('official').onClick(); await settle(); app.render()
+  assert.deepEqual(app.calls.find(call => call.method === 'setUpdateSource').args, { source: 'official' })
+  assert.match(app.text(), /ui\.updateSourceOfficialActive/)
+  assert.equal(app.hasButton('check'), false)
+  assert.equal(app.hasButton('install'), false)
+  assert.equal(app.hasButton('rollback'), false)
+  assert.ok(app.button('self'), 'switch back to plugin auto remains available')
+  app.button('self').onClick(); await settle(); app.render()
+  assert.equal(app.count('setUpdateSource'), 2)
+  assert.equal(app.count('installUpdate'), 0)
+  app.unmount()
+})
+
+await check('官方更新来源只保留来源切换与说明，不摆任何安装动作', async () => {
+  const app = await mounted({ handlers: { getUpdateState: () => ({ ...hosted, updateSource: 'official', updateSourceRequested: 'official', hostAuto: false }) } })
+  assert.match(app.text(), /ui\.updateSourceOfficialActive/)
+  assert.match(app.text(), /ui\.updateSourceOfficialShort/)
+  assert.equal(app.hasButton('check'), false)
+  assert.equal(app.hasButton('install'), false)
+  assert.equal(app.hasButton('rollback'), false)
+  assert.ok(app.button('self'))
+  app.unmount()
+})
+
+await check('固定 commit 的 Git 安装只读提示走 DSH 插件页，绝不抢写或回滚', async () => {
+  const app = await mounted({ handlers: { getUpdateState: () => ({ ...hosted, hostAuto: false, hostManagedGit: true, available: false, latest: '0.5.0' }) } })
+  assert.match(app.text(), /ui\.updateHostGitTitle/)
+  assert.match(app.text(), /ui\.updateHostGitNotice/)
+  assert.equal(app.hasButton('check'), false)
+  assert.equal(app.hasButton('install'), false)
+  assert.equal(app.hasButton('rollback'), false)
+  assert.ok(app.button('official'))
+  app.unmount()
+})
+
+await check('GitHub 钉死/包管理器归属：官方不可用并明确解释，顺带拦下本地安装按钮', async () => {
+  const app = await mounted({ handlers: { getUpdateState: () => ({ ...initial, latest: '0.5.0', available: true, managedByHost: false, officialAvailable: false, hostAuto: false, hostManagedGit: false, updateSource: 'self', installOwner: { owner: 'package-manager', reason: 'pinned-source', selfUpdateAllowed: false, spec: 'github:songoao25/dsh-chatgpt-sub' } }) } })
+  assert.match(app.text(), /ui\.updateSourcePinned/)
+  assert.match(app.text(), /ui\.updateManagedByPackageManager/)
+  assert.equal(app.hasButton('self'), false)
+  assert.equal(app.hasButton('official'), false)
+  assert.equal(app.hasButton('install'), false)
+  assert.equal(app.hasButton('check'), true)
+  app.unmount()
 })
 
 console.log(`${passed} update component behavior checks passed`)

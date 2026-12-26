@@ -55,7 +55,7 @@ async function harness(options = {}) {
     if (name === 'react') return React;
     if (name === '@deepseek-ai/dsh-client-ui-primitives' && options.primitives) return options.primitives;
     throw Error('optional package absent: ' + name);
-  }, window, navigator: window.navigator, document: { querySelector: () => null, createElement: () => ({ dataset: {} }), head: { appendChild: () => {} } },
+  }, window, navigator: window.navigator, document: { querySelector: () => null, createElement: () => ({ dataset: {} }), head: { appendChild: () => {} }, documentElement: options.goSurface ? { getAttribute: name => name === 'data-dsh-app-layout' ? 'drawer' : null, setAttribute: () => {} } : undefined },
   console, AbortController, setInterval: window.setInterval, clearInterval: window.clearInterval, confirm: () => false, alert: message => alerts.push(message),
   fetch: async (url, request) => {
     const method = url.split('/').pop(), args = request.body ? JSON.parse(request.body) : undefined;
@@ -226,5 +226,18 @@ await check('paused account retry is explicit, targeted, deduplicated and indepe
 await check('upstream errors expose retry without a paused record while sign-in errors keep reauthorization', async () => {
   const app = await harness({ handlers: { getCodexBridgeStatus: () => ({ accounts: [entry('a', { error: { kind: 'upstream', message: 'Temporary service error' } }), entry('b', { error: { kind: 'oauth', code: 'token.refresh-terminal' } })] }) } }); await settle(app);
   assert.ok(app.button('retry:a')); assert.equal(app.nodes().some(n => n?.props?.key === 'retry:b'), false); assert.ok(app.button('reauth:b')); app.unmount();
+});
+await check('DSH Go disables local OAuth buttons and explains the App account page while account switching stays usable', async () => {
+  const app = await harness({ goSurface: true, handlers: { setDefaultAccount: () => ({ ok: true }) } }); await settle(app);
+  assert.match(app.text(), /account page/i);
+  assert.equal(app.button('add-account').props.disabled, true);
+  assert.equal(app.button('reauth:a').props.disabled, true);
+  assert.equal(app.button('rename:a').props.disabled, false);
+  assert.equal(!!app.button('details:a').props.disabled, false);
+  assert.equal(app.button('unbind:a').props.disabled, false);
+  app.button('default:b').props.onClick(); await settle(app);
+  assert.deepEqual(app.calls.find(c => c.method === 'setDefaultAccount').args, { accountId: 'b' });
+  assert.equal(app.count('addCodexAccount'), 0); assert.equal(app.count('startCodexOAuth'), 0);
+  app.unmount();
 });
 console.log(`${passed} account client rendering and interaction checks passed`);
