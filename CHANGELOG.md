@@ -2,6 +2,13 @@
 
 本项目的版本记录遵循 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/) 与 [语义化版本](https://semver.org/lang/zh-CN/)。
 
+## [1.1.1](https://github.com/songoao25/dsh-chatgpt-sub/compare/v1.1.0...v1.1.1) (2026-12-27)
+
+
+### Bug Fixes
+
+* **host:** support renamed std:timer service on DSH 0.4 (closes [#122](https://github.com/songoao25/dsh-chatgpt-sub/issues/122)) ([#123](https://github.com/songoao25/dsh-chatgpt-sub/issues/123)) ([9478f4d](https://github.com/songoao25/dsh-chatgpt-sub/commit/9478f4ddad32371030cee7ad06fb255dffaf1f7e))
+
 ## [1.1.0](https://github.com/songoao25/dsh-chatgpt-sub/compare/v1.0.1...v1.1.0) (2026-12-26)
 
 
