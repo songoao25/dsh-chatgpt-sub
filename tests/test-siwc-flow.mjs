@@ -266,7 +266,8 @@ try {
   assert.equal(authorize.searchParams.get('client_id'), 'dynamic_agent_client')
   pendingNonce = authorize.searchParams.get('nonce')
   for (let attempt = 0; attempt < 20 && browserCommand === null; attempt++) await new Promise(function (resolve) { setTimeout(resolve, 20) })
-  assert.ok(browserCommand && browserCommand.includes('auth.openai.com'), 'OAuth page opened through the DSH 0.4 shell contract')
+  const openedUrl = browserCommand && browserCommand.match(/"(https:[^"]+)"/)
+  assert.ok(openedUrl && new URL(openedUrl[1]).hostname === 'auth.openai.com', 'OAuth page opened through the DSH 0.4 shell contract')
 
   const callback = new URL(authorize.searchParams.get('redirect_uri'))
   callback.searchParams.set('state', authorize.searchParams.get('state'))
