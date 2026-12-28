@@ -364,27 +364,49 @@ async function openWithHostShell(shell, request) {
  *
  * @param ctx 宿主上下文。
  * @param authorizeUrl 授权地址。
- * @param options 测试缝：platform 与 openExternal。
+ * @param options 测试缝：platform、openExternal 与 spawn。
  * @returns 是否已触发浏览器打开。
  */
 export async function openOAuthBrowser(ctx, authorizeUrl, options = {}) {
   const platform = options.platform || (typeof process !== 'undefined' && process.platform ? process.platform : '')
   const openCmd = platform === 'darwin' ? 'open' : platform === 'win32' ? 'cmd /c start ""' : 'xdg-open'
-  const safeUrl = String(authorizeUrl).replace(/["$\\]/g, '\\$&')
+  const safeUrl = String(authorizeUrl).replace(/["$\\`]/g, '\\$&')
   const request = { command: openCmd + ' "' + safeUrl + '"' }
-  const shell = (ctx && ctx.shell) || (ctx && typeof ctx.get === 'function' ? ctx.get('shell') : null)
+  let shell = null
+  try {
+    shell = (ctx && ctx.shell) || (ctx && typeof ctx.get === 'function' ? ctx.get('shell') : null)
+  } catch (err) {}
   if (await openWithHostShell(shell, request)) return true
   try {
     if (typeof options.openExternal === 'function') return (await options.openExternal(String(authorizeUrl), platform)) === true
-    const { spawn } = await import('node:child_process')
+    const spawn = typeof options.spawn === 'function' ? options.spawn : (await import('node:child_process')).spawn
     const command = platform === 'win32' ? 'rundll32.exe' : platform === 'darwin' ? 'open' : 'xdg-open'
     const args = platform === 'win32' ? ['url.dll,FileProtocolHandler', String(authorizeUrl)] : [String(authorizeUrl)]
     const child = spawn(command, args, { detached: true, stdio: 'ignore', windowsHide: platform === 'win32' })
-    child.unref()
-    return true
+    return await waitForOpener(child)
   } catch (err) {
     return false
   }
+}
+
+// 系统 opener 是异步的：命令不存在时 spawn 抛 error 事件（没人接会变成未处理
+// 异常），opener 也可能以非零码退出。等它先有个结果再报成功/失败；迟迟不退
+// 出就当已拉起（浏览器可能被它带着），unref 后不再拖住宿主退出。
+function waitForOpener(child) {
+  return new Promise(function (resolve) {
+    let settled = false
+    const finish = function (ok) {
+      if (settled) return
+      settled = true
+      clearTimeout(timer)
+      if (child && typeof child.unref === 'function') child.unref()
+      resolve(ok)
+    }
+    const timer = setTimeout(function () { finish(true) }, 2000)
+    if (timer && typeof timer.unref === 'function') timer.unref()
+    child.once('error', function () { finish(false) })
+    child.once('exit', function (code) { finish(code === 0) })
+  })
 }
 
 // 目录里的一个模型 → 写进路由配置的模型条目。

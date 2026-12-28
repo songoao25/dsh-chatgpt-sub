@@ -2,6 +2,7 @@
 // The OAuth page must still open through the host shell, and a confined host
 // shell must fall back to the system URL opener instead of silently doing nothing.
 import assert from 'node:assert/strict'
+import { EventEmitter } from 'node:events'
 import { openOAuthBrowser } from '../src/host.js'
 
 const authorizeUrl = 'https://auth.openai.com/api/accounts/authorize?client_id=dynamic_agent_client&state=s%26x'
@@ -99,6 +100,69 @@ const authorizeUrl = 'https://auth.openai.com/api/accounts/authorize?client_id=d
   })
   assert.equal(ok, false)
   console.log('PASS  failed system opener reports false')
+}
+
+
+// ctx.get('shell') itself throwing (service not ready) must also fall back,
+// not reject out of openOAuthBrowser and skip the system opener.
+{
+  let opened = null
+  const ok = await openOAuthBrowser({ get() { throw new Error('pending waiting for service: shell') } }, authorizeUrl, {
+    platform: 'linux',
+    openExternal: async function (url, platform) { opened = [url, platform]; return true },
+  })
+  assert.equal(ok, true)
+  assert.deepEqual(opened, [authorizeUrl, 'linux'])
+  console.log('PASS  throwing ctx.get falls back to the system opener')
+}
+
+// The real spawn fallback must report what actually happened: a missing
+// opener (spawn error) or a non-zero exit is a failure, not a silent true,
+// and the error event must not go unhandled.
+{
+  function fakeSpawn(behavior, seen) {
+    return function (command, args) {
+      seen.push([command, args])
+      const child = new EventEmitter()
+      child.unref = function () {}
+      queueMicrotask(function () { behavior(child) })
+      return child
+    }
+  }
+  const seen = []
+  const missing = await openOAuthBrowser(null, authorizeUrl, {
+    platform: 'linux',
+    spawn: fakeSpawn(function (child) { child.emit('error', new Error('spawn xdg-open ENOENT')) }, seen),
+  })
+  assert.equal(missing, false)
+  assert.deepEqual(seen, [['xdg-open', [authorizeUrl]]])
+
+  const failed = await openOAuthBrowser(null, authorizeUrl, {
+    platform: 'darwin',
+    spawn: fakeSpawn(function (child) { child.emit('exit', 1) }, []),
+  })
+  assert.equal(failed, false)
+
+  const winSeen = []
+  const opened = await openOAuthBrowser(null, authorizeUrl, {
+    platform: 'win32',
+    spawn: fakeSpawn(function (child) { child.emit('exit', 0) }, winSeen),
+  })
+  assert.equal(opened, true)
+  assert.deepEqual(winSeen, [['rundll32.exe', ['url.dll,FileProtocolHandler', authorizeUrl]]])
+  console.log('PASS  spawn fallback reports error/non-zero exit truthfully')
+}
+
+// Shell command form must escape backticks too, not just quotes and $.
+{
+  let seen = null
+  const shell = { async run(spec) { seen = spec; return { exitCode: 0 } } }
+  const tricky = 'https://example.com/?a=`id`&b=$(id)'
+  const ok = await openOAuthBrowser({ shell }, tricky, { platform: 'linux' })
+  assert.equal(ok, true)
+  assert.ok(seen.command.includes('\\`id\\`'), 'backticks escaped: ' + seen.command)
+  assert.ok(seen.command.includes('\\$(id)'), 'command substitution escaped: ' + seen.command)
+  console.log('PASS  shell command escapes backticks and $()')
 }
 
 console.log('test-oauth-browser-compat: all passed')
