@@ -2,6 +2,13 @@
 
 本项目的版本记录遵循 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/) 与 [语义化版本](https://semver.org/lang/zh-CN/)。
 
+## [1.1.2](https://github.com/songoao25/dsh-chatgpt-sub/compare/v1.1.1...v1.1.2) (2026-12-28)
+
+
+### Bug Fixes
+
+* **host:** open OAuth browser through DSH 0.4 shell.execute ([#126](https://github.com/songoao25/dsh-chatgpt-sub/issues/126)) ([f57e33e](https://github.com/songoao25/dsh-chatgpt-sub/commit/f57e33eba14a0fa16de372ea05c449843c8b8aa4))
+
 ## [1.1.1](https://github.com/songoao25/dsh-chatgpt-sub/compare/v1.1.0...v1.1.1) (2026-12-27)
 
 
