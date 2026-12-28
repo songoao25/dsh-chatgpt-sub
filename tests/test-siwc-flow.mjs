@@ -222,10 +222,17 @@ globalThis.fetch = async function (url, options) {
 }
 
 let pendingNonce = null
+let browserCommand = null
 let route = null
 const plugin = (await import('../lib/index.js?siwcflow=1')).default
 plugin.apply({
-  shell: { run: async function () { return { exitCode: 0 } } },
+  // DSH 0.4 shell contract: resolve()/execute(), no legacy run().
+  shell: {
+    async execute(spec) {
+      browserCommand = spec.command
+      return { async result() { return { exitCode: 0 } } }
+    },
+  },
   credentials,
   settings,
   get(name) {
@@ -258,6 +265,8 @@ try {
   const authorize = new URL(started.authorizeUrl)
   assert.equal(authorize.searchParams.get('client_id'), 'dynamic_agent_client')
   pendingNonce = authorize.searchParams.get('nonce')
+  for (let attempt = 0; attempt < 20 && browserCommand === null; attempt++) await new Promise(function (resolve) { setTimeout(resolve, 20) })
+  assert.ok(browserCommand && browserCommand.includes('auth.openai.com'), 'OAuth page opened through the DSH 0.4 shell contract')
 
   const callback = new URL(authorize.searchParams.get('redirect_uri'))
   callback.searchParams.set('state', authorize.searchParams.get('state'))
