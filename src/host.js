@@ -337,6 +337,78 @@ function pickDefaultModel(models, previous) {
   return ids.length > 0 ? ids[0] : null
 }
 
+// DSH 0.3 的 shell 只有 run()；DSH 0.4 改成 resolve()/execute()。
+// 两种宿主都要能拉起授权页。返回 shell 是否报告成功。
+async function openWithHostShell(shell, request) {
+  if (!shell) return false
+  try {
+    if (typeof shell.run === 'function') {
+      const result = await shell.run(typeof shell.resolve === 'function' ? shell.resolve(request) : request)
+      return !result || result.exitCode === 0 || result.exitCode === undefined
+    }
+    if (typeof shell.execute === 'function') {
+      const running = await shell.execute(typeof shell.resolve === 'function' ? shell.resolve(request) : request)
+      const result = running && typeof running.result === 'function' ? await running.result() : running
+      return !result || result.exitCode === 0 || result.exitCode === undefined
+    }
+  } catch (err) {}
+  return false
+}
+
+/**
+ * 打开 ChatGPT 授权页。
+ *
+ * DSH 0.4 的 ShellExecutor 不再提供 run()；沿用旧调用会静默失败，授权页不会
+ * 打开，界面只能停在“授权中”。先按当前宿主支持的 shell 合约启动；如果宿主
+ * shell 受沙箱限制仍没能拉起浏览器，再直接交给系统 URL opener。
+ *
+ * @param ctx 宿主上下文。
+ * @param authorizeUrl 授权地址。
+ * @param options 测试缝：platform、openExternal 与 spawn。
+ * @returns 是否已触发浏览器打开。
+ */
+export async function openOAuthBrowser(ctx, authorizeUrl, options = {}) {
+  const platform = options.platform || (typeof process !== 'undefined' && process.platform ? process.platform : '')
+  const openCmd = platform === 'darwin' ? 'open' : platform === 'win32' ? 'cmd /c start ""' : 'xdg-open'
+  const safeUrl = String(authorizeUrl).replace(/["$\\`]/g, '\\$&')
+  const request = { command: openCmd + ' "' + safeUrl + '"' }
+  let shell = null
+  try {
+    shell = (ctx && ctx.shell) || (ctx && typeof ctx.get === 'function' ? ctx.get('shell') : null)
+  } catch (err) {}
+  if (await openWithHostShell(shell, request)) return true
+  try {
+    if (typeof options.openExternal === 'function') return (await options.openExternal(String(authorizeUrl), platform)) === true
+    const spawn = typeof options.spawn === 'function' ? options.spawn : (await import('node:child_process')).spawn
+    const command = platform === 'win32' ? 'rundll32.exe' : platform === 'darwin' ? 'open' : 'xdg-open'
+    const args = platform === 'win32' ? ['url.dll,FileProtocolHandler', String(authorizeUrl)] : [String(authorizeUrl)]
+    const child = spawn(command, args, { detached: true, stdio: 'ignore', windowsHide: platform === 'win32' })
+    return await waitForOpener(child)
+  } catch (err) {
+    return false
+  }
+}
+
+// 系统 opener 是异步的：命令不存在时 spawn 抛 error 事件（没人接会变成未处理
+// 异常），opener 也可能以非零码退出。等它先有个结果再报成功/失败；迟迟不退
+// 出就当已拉起（浏览器可能被它带着），unref 后不再拖住宿主退出。
+function waitForOpener(child) {
+  return new Promise(function (resolve) {
+    let settled = false
+    const finish = function (ok) {
+      if (settled) return
+      settled = true
+      clearTimeout(timer)
+      if (child && typeof child.unref === 'function') child.unref()
+      resolve(ok)
+    }
+    const timer = setTimeout(function () { finish(true) }, 2000)
+    if (timer && typeof timer.unref === 'function') timer.unref()
+    child.once('error', function () { finish(false) })
+    child.once('exit', function (code) { finish(code === 0) })
+  })
+}
+
 // 目录里的一个模型 → 写进路由配置的模型条目。
 // input 与 reasoningEfforts 一样：用户手工改过的值保留，只有「没写过」或
 // 「还是上一轮目录同步生成的值」才跟目录更新。
@@ -1317,21 +1389,6 @@ export default {
         return { promise: promise, resolve: resolve }
       }
 
-      async function openOAuthBrowser(authorizeUrl) {
-        const shell = (ctx && ctx.shell) || ctx.get('shell')
-        if (!shell || typeof shell.run !== 'function') return false
-        const platform = typeof process !== 'undefined' && process.platform ? process.platform : ''
-        const openCmd = platform === 'darwin' ? 'open' : platform === 'win32' ? 'cmd /c start ""' : 'xdg-open'
-        const safeUrl = String(authorizeUrl).replace(/["$\\]/g, '\\$&')
-        const request = { command: openCmd + ' "' + safeUrl + '"' }
-        try {
-          const result = await shell.run(typeof shell.resolve === 'function' ? shell.resolve(request) : request)
-          return !result || result.exitCode === 0 || result.exitCode === undefined
-        } catch (err) {
-          return false
-        }
-      }
-
       function startCallbackServer(expectedState, language) {
         return new Promise(function (resolve, reject) {
           const gate = deferred()
@@ -1691,7 +1748,7 @@ export default {
           idTokenHint: reauth ? (existingSession && existingSession.idToken) || null : null,
           loginHint: reauth ? (existingSession && existingSession.email) || currentFlag.email || null : null,
         })
-        openOAuthBrowser(authorizeUrl).catch(function () {})
+        openOAuthBrowser(ctx, authorizeUrl).catch(function () {})
         runOAuthFlow({
           listener: listener,
           verifier: pkce.verifier,
