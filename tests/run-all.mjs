@@ -26,6 +26,7 @@ const files = [
   'test-network-diagnostics.mjs',
   'test-connection-compat.mjs',
   'test-timer-service-compat.mjs',
+  'test-oauth-browser-compat.mjs',
   'test-proxy-classification.mjs',
   'test-failure-paths.mjs',
   'test-install-owner.mjs',
