@@ -100,13 +100,21 @@ DSH Go 的 ChatGPT 授权由 App 的账号页统一处理；本插件在 Go 上�
 
 ## 致谢
 
-感谢每一位提交代码、反馈问题的朋友。
+<!-- COMMUNITY-CREDITS:START -->
 
-<a href="https://github.com/zeki520"><img src="https://github.com/zeki520.png?size=80" width="40" alt="zeki520" title="zeki520"></a> <a href="https://github.com/tosljy"><img src="https://github.com/tosljy.png?size=80" width="40" alt="tosljy" title="tosljy"></a> <a href="https://github.com/lll114514lll1919810lll"><img src="https://github.com/lll114514lll1919810lll.png?size=80" width="40" alt="lll114514lll1919810lll" title="lll114514lll1919810lll"></a> <a href="https://github.com/ObnubiladO"><img src="https://github.com/ObnubiladO.png?size=80" width="40" alt="ObnubiladO" title="ObnubiladO"></a> <a href="https://github.com/ZSj925"><img src="https://github.com/ZSj925.png?size=80" width="40" alt="ZSj925" title="ZSj925"></a> <a href="https://github.com/Myblueroom"><img src="https://github.com/Myblueroom.png?size=80" width="40" alt="Myblueroom" title="Myblueroom"></a> <a href="https://github.com/zurdonman"><img src="https://github.com/zurdonman.png?size=80" width="40" alt="zurdonman" title="zurdonman"></a> <a href="https://github.com/UID163844189"><img src="https://github.com/UID163844189.png?size=80" width="40" alt="UID163844189" title="UID163844189"></a> <a href="https://github.com/Seng-Jik"><img src="https://github.com/Seng-Jik.png?size=80" width="40" alt="Seng-Jik" title="Seng-Jik"></a>
+感谢每一位通过代码、报告、测试、建议和有价值的问题帮助项目的人。未直接合并的 PR 也可以获得如实致谢；这不是 Git 提交作者统计。
 
-**代码** [@zeki520](https://github.com/zeki520) [@tosljy](https://github.com/tosljy) [@lll114514lll1919810lll](https://github.com/lll114514lll1919810lll) [@ObnubiladO](https://github.com/ObnubiladO) [@ZSj925](https://github.com/ZSj925) [@Seng-Jik](https://github.com/Seng-Jik)
+<a href="https://github.com/zurdonman"><img src="https://avatars.githubusercontent.com/u/118310292?s=80" width="40" height="40" alt="zurdonman" title="zurdonman"></a> <a href="https://github.com/Myblueroom"><img src="https://avatars.githubusercontent.com/u/200017037?s=80" width="40" height="40" alt="Myblueroom" title="Myblueroom"></a> <a href="https://github.com/UID163844189"><img src="https://avatars.githubusercontent.com/u/53218742?s=80" width="40" height="40" alt="UID163844189" title="UID163844189"></a> <a href="https://github.com/ObnubiladO"><img src="https://avatars.githubusercontent.com/u/93034368?s=80" width="40" height="40" alt="ObnubiladO" title="ObnubiladO"></a> <a href="https://github.com/zeki520"><img src="https://avatars.githubusercontent.com/u/331502583?s=80" width="40" height="40" alt="zeki520" title="zeki520"></a> <a href="https://github.com/tosljy"><img src="https://avatars.githubusercontent.com/u/152587835?s=80" width="40" height="40" alt="tosljy" title="tosljy"></a> <a href="https://github.com/lll114514lll1919810lll"><img src="https://avatars.githubusercontent.com/u/233107340?s=80" width="40" height="40" alt="lll114514lll1919810lll" title="lll114514lll1919810lll"></a> <a href="https://github.com/ZSj925"><img src="https://avatars.githubusercontent.com/u/186182404?s=80" width="40" height="40" alt="ZSj925" title="ZSj925"></a> <a href="https://github.com/Seng-Jik"><img src="https://avatars.githubusercontent.com/u/11296891?s=80" width="40" height="40" alt="Seng-Jik" title="Seng-Jik"></a>
 
-**反馈** [@Myblueroom](https://github.com/Myblueroom) [@zurdonman](https://github.com/zurdonman) [@UID163844189](https://github.com/UID163844189)
+**实现与代码** [zeki520](https://github.com/zeki520) · [lll114514lll1919810lll](https://github.com/lll114514lll1919810lll) · [ZSj925](https://github.com/ZSj925) · [Seng-Jik](https://github.com/Seng-Jik)
+
+**技术方案与分析** [ObnubiladO](https://github.com/ObnubiladO) · [tosljy](https://github.com/tosljy)
+
+**反馈、建议与验证** [zurdonman](https://github.com/zurdonman) · [Myblueroom](https://github.com/Myblueroom) · [UID163844189](https://github.com/UID163844189)
+
+[贡献依据与记录](CONTRIBUTORS.md) · [贡献指南](CONTRIBUTING.md)
+
+<!-- COMMUNITY-CREDITS:END -->
 
 ## 许可证
 
