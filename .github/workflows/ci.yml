@@ -48,3 +48,5 @@ jobs:
         run: npm run build
       - name: Verify isolated sign-in completion and failure handling
         run: node tests/test-oauth-localization.mjs
+      - name: Verify credential backup retention on Windows
+        run: node tests/test-account-hardening.mjs

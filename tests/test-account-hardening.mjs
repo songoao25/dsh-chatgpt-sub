@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import { mkdtempSync, readdirSync, writeFileSync } from 'node:fs'
+import { mkdtempSync, readFileSync, readdirSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { backupFile } from '../src/account-storage.js'
@@ -15,6 +15,7 @@ writeFileSync(file, '{"v":2}')
 backupFile(file)
 const backups = readdirSync(dir).filter((n) => n.includes('.backup-'))
 assert.equal(backups.length, 1, 'only latest credential backup kept')
+assert.equal(readFileSync(join(dir, backups[0]), 'utf8'), '{"v":2}', 'latest backup has the latest saved contents')
 
 // 前导零 id 不是合法账号 id（防别名账号）
 assert.equal(isAccountId('acct-1'), true)

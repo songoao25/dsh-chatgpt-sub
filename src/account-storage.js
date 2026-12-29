@@ -49,7 +49,7 @@ export function backupFile(file) {
   }
   // 备份含完整凭据：只保留最近一份，历史备份立即清理，缩小泄露面。
   try {
-    const prefix = file.split('/').pop() + '.backup-'
+    const prefix = basename(file) + '.backup-'
     for (const name of readdirSync(dirname(file))) {
       if (name.startsWith(prefix) && join(dirname(file), name) !== target) {
         try { unlinkSync(join(dirname(file), name)) } catch { }
