@@ -367,7 +367,7 @@ function parseInputModalities(entry) {
 }
 
 // /v1/models 的形状：{ models: [{ slug, display_name, visibility }] }，与 API key 的 data/id 不同。
-export function parseModelList(json) {
+export function parseModelList(json, { extendedContext = false } = {}) {
   if (!isObject(json) || !Array.isArray(json.models)) return []
   const models = []
   for (const entry of json.models) {
@@ -380,6 +380,13 @@ export function parseModelList(json) {
     const model = {
       id: entry.slug,
       name: isNonEmptyString(entry.display_name) ? entry.display_name : entry.slug,
+    }
+    // 只采用本账号目录声明的窗口。最大值不是默认值，也不是输出上限。
+    const normal = entry.context_window
+    const max = entry.max_context_window
+    if (Number.isSafeInteger(normal) && normal > 0) model.contextWindow = normal
+    if (extendedContext && Number.isSafeInteger(max) && max > (model.contextWindow ?? 0)) {
+      model.contextWindow = max
     }
     // 目录里的 input_modalities 是模型能收什么输入的唯一来源：不读它，
     // DSH 就会把订阅下的视觉模型当成纯文本模型（发图在宿主层被拒）。

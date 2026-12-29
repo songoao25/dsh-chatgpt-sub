@@ -55,6 +55,8 @@ Local installs, Windows guidance, updating and troubleshooting: [docs/INSTALL.md
 
 ## Settings
 
+**Context window:** DSH uses each model's `context_window` from the account catalog, falling back to the provider default (128,000 unless customized). To opt into a larger advertised `max_context_window`, start DSH with `DSH_CHATGPT_EXTENDED_CONTEXT=on`. Unset it and restart to switch back. Changing modes refreshes the catalog; if unavailable, the previous cache stays in use until a successful retry. Custom provider defaults and per-model overrides take precedence. This changes local compaction budgets, not output limits or account entitlements. Longer requests may consume more plan usage.
+
 Open **Plugins → ChatGPT Subscription** and choose **Add ChatGPT account**. Complete official authorization in the browser and allow **use ChatGPT plan**. Adding another account keeps connected accounts running. When the page shows **Connected**, select the intended account Provider in the model picker. Allow DSH pop-ups if the authorization page does not open.
 
 The browser confirms success only after the plugin has validated the sign-in and connected it to DSH. If plan usage is declined, the binding is not saved; run it again and allow it. If that fails, return to the plugin page for the error; do not share sign-in files or authorization URLs.
