@@ -16,7 +16,7 @@
 | [tosljy](https://github.com/tosljy) | Technical proposal / 技术方案 | [PR #87](https://github.com/songoao25/dsh-chatgpt-sub/pull/87) — Reimplemented with extra edge cases / 独立重做并补边界<br>[PR #88](https://github.com/songoao25/dsh-chatgpt-sub/pull/88) — Reimplemented in #94 / #94 独立重做<br>[PR #89](https://github.com/songoao25/dsh-chatgpt-sub/pull/89) — Reimplemented in #90; contributor verified real subscription / #90 独立重做并获实际验证 |
 | [lll114514lll1919810lll](https://github.com/lll114514lll1919810lll) | Implementation / 实现 | [PR #100](https://github.com/songoao25/dsh-chatgpt-sub/pull/100) — Adapted and released in v0.12.0 / 补充实现并发布 |
 | [ZSj925](https://github.com/ZSj925) | Implementation / 实现 | [PR #104](https://github.com/songoao25/dsh-chatgpt-sub/pull/104) — Adapted and released in v0.12.1; authorship retained / 补充合入发布，保留署名 |
-| [Seng-Jik](https://github.com/Seng-Jik) | Technical proposal / 技术方案 | [PR #125](https://github.com/songoao25/dsh-chatgpt-sub/pull/125) — Contributor's commits adapted in v1.1.2; authorship retained / 在原提交基础补充发布，保留署名 |
+| [Seng-Jik](https://github.com/Seng-Jik) | Implementation / 实现 | [PR #125](https://github.com/songoao25/dsh-chatgpt-sub/pull/125) — Contributor's commits adapted in v1.1.2; authorship retained / 在原提交基础补充发布，保留署名<br>[PR #128](https://github.com/songoao25/dsh-chatgpt-sub/pull/128) — Merged as [c9a5a31](https://github.com/songoao25/dsh-chatgpt-sub/commit/c9a5a31bf4e559e69f5007dd4e0946720facc587); release not claimed / 已合并并保留作者，未声称发版 |
 
 <!-- COMMUNITY-RECORDS:END -->
 
