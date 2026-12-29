@@ -106,9 +106,9 @@ DSH Go 的 ChatGPT 授权由 App 的账号页统一处理；本插件在 Go 上�
 
 <a href="https://github.com/zurdonman"><img src="https://avatars.githubusercontent.com/u/118310292?s=80" width="40" height="40" alt="zurdonman" title="zurdonman"></a> <a href="https://github.com/Myblueroom"><img src="https://avatars.githubusercontent.com/u/200017037?s=80" width="40" height="40" alt="Myblueroom" title="Myblueroom"></a> <a href="https://github.com/UID163844189"><img src="https://avatars.githubusercontent.com/u/53218742?s=80" width="40" height="40" alt="UID163844189" title="UID163844189"></a> <a href="https://github.com/ObnubiladO"><img src="https://avatars.githubusercontent.com/u/93034368?s=80" width="40" height="40" alt="ObnubiladO" title="ObnubiladO"></a> <a href="https://github.com/zeki520"><img src="https://avatars.githubusercontent.com/u/331502583?s=80" width="40" height="40" alt="zeki520" title="zeki520"></a> <a href="https://github.com/tosljy"><img src="https://avatars.githubusercontent.com/u/152587835?s=80" width="40" height="40" alt="tosljy" title="tosljy"></a> <a href="https://github.com/lll114514lll1919810lll"><img src="https://avatars.githubusercontent.com/u/233107340?s=80" width="40" height="40" alt="lll114514lll1919810lll" title="lll114514lll1919810lll"></a> <a href="https://github.com/ZSj925"><img src="https://avatars.githubusercontent.com/u/186182404?s=80" width="40" height="40" alt="ZSj925" title="ZSj925"></a> <a href="https://github.com/Seng-Jik"><img src="https://avatars.githubusercontent.com/u/11296891?s=80" width="40" height="40" alt="Seng-Jik" title="Seng-Jik"></a>
 
-**实现与代码** [zeki520](https://github.com/zeki520) · [lll114514lll1919810lll](https://github.com/lll114514lll1919810lll) · [ZSj925](https://github.com/ZSj925)
+**实现与代码** [zeki520](https://github.com/zeki520) · [lll114514lll1919810lll](https://github.com/lll114514lll1919810lll) · [ZSj925](https://github.com/ZSj925) · [Seng-Jik](https://github.com/Seng-Jik)
 
-**技术方案与分析** [ObnubiladO](https://github.com/ObnubiladO) · [tosljy](https://github.com/tosljy) · [Seng-Jik](https://github.com/Seng-Jik)
+**技术方案与分析** [ObnubiladO](https://github.com/ObnubiladO) · [tosljy](https://github.com/tosljy)
 
 **反馈、建议与验证** [zurdonman](https://github.com/zurdonman) · [Myblueroom](https://github.com/Myblueroom) · [UID163844189](https://github.com/UID163844189)
 
