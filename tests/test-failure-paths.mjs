@@ -200,7 +200,7 @@ async function startPlugin(scenario) {
 
   const records = new Map()
   const values = new Map()
-  const sections = { 'llm-pi-ai': { providers: {} } }
+  const sections = { 'llm-pi-ai': { providers: scenario.providers || {} } }
   let selection = { provider: 'deepseek-official', model: 'synthetic' }
   if (scenario.session) records.set('chatgpt-sub/session', { kind: 'grant', payload: scenario.session })
 
@@ -421,7 +421,7 @@ function seedFlag(overrides) {
     assert.deepEqual(model('previous').reasoningEfforts, { low: 'low' }, '上轮同步生成的档位表要被新目录替换')
     assert.equal(model('unknown-only').reasoningEfforts, false, '只有 DSH 不认的档位时不提供档位选择')
     const saved = JSON.parse(readFileSync(process.env.DSH_CHATGPT_BIND_FILE))
-    assert.equal(saved.modelCatalogVersion, 4)
+    assert.equal(saved.modelCatalogVersion, 5)
     assert.equal(model('discovered').contextWindow, 272000)
     assert.equal(saved.models.find(m => m.id === 'discovered').contextWindow, 272000)
     assert.equal(provider().defaultMaxTokens, 128000)
@@ -434,14 +434,14 @@ function seedFlag(overrides) {
   } finally { await plugin.cleanup() }
 }
 
-// 已是 v4 的缓存：切换扩展模式也要刷新，但不能每次同步都请求目录。
+// 已是 v5 的缓存：切换扩展模式也要刷新，但不能每次同步都请求目录。
 for (const enabled of [true, false]) {
   if (enabled) process.env.DSH_CHATGPT_EXTENDED_CONTEXT = 'on'
   else delete process.env.DSH_CHATGPT_EXTENDED_CONTEXT
   let attempts = 0
   const plugin = await startPlugin({
     session: seedSession(),
-    bindFlag: seedFlag({ modelCatalogVersion: 4, extendedContext: !enabled,
+    bindFlag: seedFlag({ modelCatalogVersion: 5, extendedContext: !enabled,
       models: [{ id: 'example', name: 'example', contextWindow: enabled ? 272000 : 872000 }] }),
     fetch: async function () {
       attempts++
@@ -459,6 +459,127 @@ for (const enabled of [true, false]) {
 }
 
 // =====================================================================================
+// Opting out must stop automatically using a stale extended budget even offline.
+{
+  delete process.env.DSH_CHATGPT_EXTENDED_CONTEXT
+  let unavailable = true
+  const plugin = await startPlugin({
+    session: seedSession(),
+    bindFlag: seedFlag({ modelCatalogVersion: 4, extendedContext: true,
+      models: [{ id: 'example', name: 'example', contextWindow: 872000 }] }),
+    fetch: async function () {
+      if (unavailable) throw networkError('ENOTFOUND', 'synthetic offline')
+      return Response.json({ models: [{ slug: 'example', context_window: 272000, max_context_window: 872000 }] })
+    },
+  })
+  try {
+    await pollUntil(async () => (await plugin.status()).ok)
+    const provider = () => plugin.sections['llm-pi-ai'].providers['chatgpt-siwc']
+    assert.equal(provider().models[0].contextWindow, undefined, 'opt-out must not retain stale extended budget')
+    assert.equal(provider().defaultContextWindow, 128000)
+    assert.equal(JSON.parse(readFileSync(process.env.DSH_CHATGPT_BIND_FILE)).extendedContext, true, 'catalog still needs successful refresh')
+    unavailable = false
+    await plugin.intervalCallbacks[0]()
+    assert.equal(provider().models[0].contextWindow, 272000)
+    assert.equal(JSON.parse(readFileSync(process.env.DSH_CHATGPT_BIND_FILE)).extendedContext, false)
+    assert.equal(JSON.parse(readFileSync(process.env.DSH_CHATGPT_BIND_FILE)).modelCatalogVersion, 5)
+  } finally { await plugin.cleanup() }
+}
+
+// A legacy v3 cache never declared a context-window schema. Keep its
+// model names while ignoring an unexpected numeric window until refresh.
+{
+  const plugin = await startPlugin({
+    session: seedSession(),
+    bindFlag: seedFlag({ modelCatalogVersion: 3,
+      models: [{ id: 'legacy', name: 'legacy', contextWindow: 876543 }] }),
+    fetch: async () => { throw networkError('ENOTFOUND', 'synthetic offline') },
+  })
+  try {
+    await pollUntil(async () => (await plugin.status()).ok)
+    const provider = plugin.sections['llm-pi-ai'].providers['chatgpt-siwc']
+    assert.equal(provider.models[0].id, 'legacy')
+    assert.equal(provider.models[0].contextWindow, undefined)
+    assert.equal(provider.defaultContextWindow, 128000)
+  } finally { await plugin.cleanup() }
+}
+
+// v5 retains the normal budget so opt-out works without a network or
+// incorrectly pinning the normal budget as a user-managed override.
+{
+  delete process.env.DSH_CHATGPT_EXTENDED_CONTEXT
+  let unavailable = true
+  const plugin = await startPlugin({
+    session: seedSession(),
+    bindFlag: seedFlag({ modelCatalogVersion: 5, extendedContext: true,
+      models: [{ id: 'example', name: 'example', contextWindow: 872000, standardContextWindow: 272000 },
+        { id: 'manual', name: 'manual', contextWindow: 872000, standardContextWindow: 272000 }] }),
+    fetch: async () => {
+      if (unavailable) throw networkError('ENOTFOUND', 'synthetic offline')
+      return Response.json({ models: [
+        { slug: 'example', context_window: 300000, max_context_window: 872000 },
+        { slug: 'manual', context_window: 300000, max_context_window: 872000 },
+      ] })
+    },
+  })
+  try {
+    await pollUntil(async () => (await plugin.status()).ok)
+    const provider = () => plugin.sections['llm-pi-ai'].providers['chatgpt-siwc']
+    assert.equal(provider().models[0].contextWindow, 272000)
+    provider().models[1].contextWindow = 200000
+    provider().defaultContextWindow = -1
+    await plugin.intervalCallbacks[0]()
+    assert.equal(provider().models[0].contextWindow, 272000)
+    assert.equal(provider().models[1].contextWindow, 200000)
+    assert.equal(provider().defaultContextWindow, 128000)
+    unavailable = false
+    await plugin.intervalCallbacks[0]()
+    assert.equal(provider().models[0].contextWindow, 300000)
+    assert.equal(provider().models[1].contextWindow, 200000)
+    assert.equal(JSON.parse(readFileSync(process.env.DSH_CHATGPT_BIND_FILE)).extendedContext, false)
+  } finally { await plugin.cleanup() }
+}
+
+// A manual value equal to the previous standard declaration must not
+// be guessed to be automatic if it was never written by the plugin.
+{
+  delete process.env.DSH_CHATGPT_EXTENDED_CONTEXT
+  const catalogModel = { id: 'example', name: 'example', contextWindow: 872000, standardContextWindow: 272000 }
+  const plugin = await startPlugin({
+    session: seedSession(),
+    bindFlag: seedFlag({ modelCatalogVersion: 5, extendedContext: true, models: [catalogModel] }),
+    providers: { 'chatgpt-siwc': { apiKeyEnv: 'CHATGPT_SIWC_TOKEN', models: [{ id: 'example', contextWindow: 272000 }], defaultContextWindow: 128000 } },
+    fetch: async () => Response.json({ models: [{ slug: 'example', context_window: 300000, max_context_window: 872000 }] }),
+  })
+  try {
+    await pollUntil(async () => (await plugin.status()).ok)
+    assert.equal(plugin.sections['llm-pi-ai'].providers['chatgpt-siwc'].models[0].contextWindow, 272000)
+    assert.deepEqual(JSON.parse(readFileSync(process.env.DSH_CHATGPT_BIND_FILE)).appliedContextWindows, [])
+  } finally { await plugin.cleanup() }
+}
+// After an offline fallback has actually written the normal budget, a
+// restart/opt-in may update that auto value while preserving other users' manual choices.
+{
+  process.env.DSH_CHATGPT_EXTENDED_CONTEXT = 'on'
+  const models = ['automatic', 'manual'].map(id => ({ id, name: id, contextWindow: 872000, standardContextWindow: 272000 }))
+  const plugin = await startPlugin({
+    session: seedSession(),
+    bindFlag: seedFlag({ modelCatalogVersion: 5, extendedContext: true, models,
+      appliedContextWindows: [{ id: 'automatic', contextWindow: 272000 }] }),
+    providers: { 'chatgpt-siwc': { apiKeyEnv: 'CHATGPT_SIWC_TOKEN', models: models.map(m => ({ id: m.id, contextWindow: 272000 })), defaultContextWindow: 128000 } },
+    // Mode already matches the raw cache, so the valid cached maximum
+    // is usable again without making a catalog request.
+    fetch: async () => { throw new Error('unexpected synthetic request') },
+  })
+  try {
+    await pollUntil(async () => (await plugin.status()).ok)
+    const provider = plugin.sections['llm-pi-ai'].providers['chatgpt-siwc']
+    assert.equal(provider.models[0].contextWindow, 872000)
+    assert.equal(provider.models[1].contextWindow, 272000)
+    assert.deepEqual(JSON.parse(readFileSync(process.env.DSH_CHATGPT_BIND_FILE)).appliedContextWindows, [{ id: 'automatic', contextWindow: 872000 }])
+  } finally { delete process.env.DSH_CHATGPT_EXTENDED_CONTEXT; await plugin.cleanup() }
+}
+
 // 目录一直拉不到：沿用旧缓存、路由照常写、版本号不升级，下轮再试。
 // =====================================================================================
 {
