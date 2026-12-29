@@ -100,13 +100,21 @@ ChatGPT authorization on DSH Go belongs to the App's account page. This plugin d
 
 ## Thanks
 
-Thanks to everyone who contributed code or reported issues.
+<!-- COMMUNITY-CREDITS:START -->
 
-<a href="https://github.com/zeki520"><img src="https://github.com/zeki520.png?size=80" width="40" alt="zeki520" title="zeki520"></a> <a href="https://github.com/tosljy"><img src="https://github.com/tosljy.png?size=80" width="40" alt="tosljy" title="tosljy"></a> <a href="https://github.com/lll114514lll1919810lll"><img src="https://github.com/lll114514lll1919810lll.png?size=80" width="40" alt="lll114514lll1919810lll" title="lll114514lll1919810lll"></a> <a href="https://github.com/ObnubiladO"><img src="https://github.com/ObnubiladO.png?size=80" width="40" alt="ObnubiladO" title="ObnubiladO"></a> <a href="https://github.com/ZSj925"><img src="https://github.com/ZSj925.png?size=80" width="40" alt="ZSj925" title="ZSj925"></a> <a href="https://github.com/Myblueroom"><img src="https://github.com/Myblueroom.png?size=80" width="40" alt="Myblueroom" title="Myblueroom"></a> <a href="https://github.com/zurdonman"><img src="https://github.com/zurdonman.png?size=80" width="40" alt="zurdonman" title="zurdonman"></a> <a href="https://github.com/UID163844189"><img src="https://github.com/UID163844189.png?size=80" width="40" alt="UID163844189" title="UID163844189"></a> <a href="https://github.com/Seng-Jik"><img src="https://github.com/Seng-Jik.png?size=80" width="40" alt="Seng-Jik" title="Seng-Jik"></a>
+Thank you to everyone who has helped through code, reports, testing, ideas and thoughtful questions. Useful work can be recognized even when the original PR was not merged; these are not Git commit-author statistics.
 
-**Code** [@zeki520](https://github.com/zeki520) [@tosljy](https://github.com/tosljy) [@lll114514lll1919810lll](https://github.com/lll114514lll1919810lll) [@ObnubiladO](https://github.com/ObnubiladO) [@ZSj925](https://github.com/ZSj925) [@Seng-Jik](https://github.com/Seng-Jik)
+<a href="https://github.com/zurdonman"><img src="https://avatars.githubusercontent.com/u/118310292?s=80" width="40" height="40" alt="zurdonman" title="zurdonman"></a> <a href="https://github.com/Myblueroom"><img src="https://avatars.githubusercontent.com/u/200017037?s=80" width="40" height="40" alt="Myblueroom" title="Myblueroom"></a> <a href="https://github.com/UID163844189"><img src="https://avatars.githubusercontent.com/u/53218742?s=80" width="40" height="40" alt="UID163844189" title="UID163844189"></a> <a href="https://github.com/ObnubiladO"><img src="https://avatars.githubusercontent.com/u/93034368?s=80" width="40" height="40" alt="ObnubiladO" title="ObnubiladO"></a> <a href="https://github.com/zeki520"><img src="https://avatars.githubusercontent.com/u/331502583?s=80" width="40" height="40" alt="zeki520" title="zeki520"></a> <a href="https://github.com/tosljy"><img src="https://avatars.githubusercontent.com/u/152587835?s=80" width="40" height="40" alt="tosljy" title="tosljy"></a> <a href="https://github.com/lll114514lll1919810lll"><img src="https://avatars.githubusercontent.com/u/233107340?s=80" width="40" height="40" alt="lll114514lll1919810lll" title="lll114514lll1919810lll"></a> <a href="https://github.com/ZSj925"><img src="https://avatars.githubusercontent.com/u/186182404?s=80" width="40" height="40" alt="ZSj925" title="ZSj925"></a> <a href="https://github.com/Seng-Jik"><img src="https://avatars.githubusercontent.com/u/11296891?s=80" width="40" height="40" alt="Seng-Jik" title="Seng-Jik"></a>
 
-**Feedback** [@Myblueroom](https://github.com/Myblueroom) [@zurdonman](https://github.com/zurdonman) [@UID163844189](https://github.com/UID163844189)
+**Implementation & code** [zeki520](https://github.com/zeki520) · [lll114514lll1919810lll](https://github.com/lll114514lll1919810lll) · [ZSj925](https://github.com/ZSj925)
+
+**Technical proposals & analysis** [ObnubiladO](https://github.com/ObnubiladO) · [tosljy](https://github.com/tosljy) · [Seng-Jik](https://github.com/Seng-Jik)
+
+**Feedback, ideas & testing** [zurdonman](https://github.com/zurdonman) · [Myblueroom](https://github.com/Myblueroom) · [UID163844189](https://github.com/UID163844189)
+
+[Contribution records & evidence](CONTRIBUTORS.md) · [Contributing guide](CONTRIBUTING.md)
+
+<!-- COMMUNITY-CREDITS:END -->
 
 ## License
 
