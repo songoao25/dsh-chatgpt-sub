@@ -21,6 +21,7 @@ import { startResponsesProxy } from '../src/proxy.js'
 
 process.env.NO_PROXY = '127.0.0.1,localhost'
 process.env.no_proxy = '127.0.0.1,localhost'
+delete process.env.DSH_CHATGPT_EXTENDED_CONTEXT
 const originalFetch = globalThis.fetch
 
 function networkError(code, message) {
@@ -54,6 +55,20 @@ async function pollUntil(fn, timeoutMs) {
   const plain = parseModelList({ models: [{ slug: 'x' }, { slug: 'y' }] })
   assert.deepEqual(plain.map(function (m) { return m.id }), ['x', 'y'])
   console.log('A6 parseModelList visibility: PASS')
+}
+{
+  const catalog = { models: [
+    { slug: 'standard', context_window: 272000, max_context_window: 872000 },
+    { slug: 'max-only', max_context_window: 400000 },
+    { slug: 'smaller', context_window: 64000, max_context_window: 32000 },
+    ...[0, -1, 1.5, '123', null, Number.MAX_SAFE_INTEGER + 1].map((value, i) =>
+      ({ slug: 'invalid-' + i, context_window: value, max_context_window: value })),
+  ] }
+  const normal = parseModelList(catalog)
+  const extended = parseModelList(catalog, { extendedContext: true })
+  assert.deepEqual(normal.slice(0, 3).map(m => m.contextWindow), [272000, undefined, 64000])
+  assert.deepEqual(extended.slice(0, 3).map(m => m.contextWindow), [872000, 400000, 64000])
+  assert.ok([...normal.slice(3), ...extended.slice(3)].every(m => !Object.hasOwn(m, 'contextWindow')))
 }
 {
   assert.deepEqual(classifyNetworkError({ code: 'ECONNABORTED', message: 'socket hang up' }), { reason: 'unreachable' })
@@ -361,6 +376,7 @@ function seedFlag(overrides) {
   catalog.find(m => m.slug === 'unknown-only').supported_reasoning_levels = [{ effort: 'ultra' }]
   delete catalog.find(m => m.slug === 'missing').supported_reasoning_levels
   catalog.find(m => m.slug === 'discovered').input_modalities = ['text', 'image']
+  Object.assign(catalog.find(m => m.slug === 'discovered'), { context_window: 272000, max_context_window: 872000 })
   catalog.find(m => m.slug === 'previous').input_modalities = ['text', 'image']
   catalog.find(m => m.slug === 'override').input_modalities = ['text']
   catalog.find(m => m.slug === 'disabled').input_modalities = ['text', 'image']
@@ -369,7 +385,7 @@ function seedFlag(overrides) {
   let attempts = 0
   const plugin = await startPlugin({
     session: seedSession(),
-    bindFlag: seedFlag({ models: cached }),
+    bindFlag: seedFlag({ models: cached, modelCatalogVersion: 3 }),
     fetch: async function (url) {
       assert.equal(String(url), 'https://api.openai.com/v1/models')
       attempts++
@@ -382,7 +398,7 @@ function seedFlag(overrides) {
     const provider = () => plugin.sections['llm-pi-ai'].providers['chatgpt-siwc']
     const model = id => provider().models.find(m => m.id === id)
     assert.deepEqual(provider().models.map(m => m.id), ids, '首轮拉不到目录时沿用旧缓存，模型列表不许变空')
-    assert.equal(JSON.parse(readFileSync(process.env.DSH_CHATGPT_BIND_FILE)).modelCatalogVersion, undefined, '没拉到新目录不许冒充已升级')
+    assert.equal(JSON.parse(readFileSync(process.env.DSH_CHATGPT_BIND_FILE)).modelCatalogVersion, 3, '没拉到新目录不许冒充已升级')
     model('disabled').reasoningEfforts = false
     Object.assign(model('override'), { name: 'My model', input: ['text', 'image'], reasoningEfforts: { off: null, high: 'high' } })
     model('off-supported').reasoningEfforts = { off: null, high: 'high' }
@@ -405,13 +421,40 @@ function seedFlag(overrides) {
     assert.deepEqual(model('previous').reasoningEfforts, { low: 'low' }, '上轮同步生成的档位表要被新目录替换')
     assert.equal(model('unknown-only').reasoningEfforts, false, '只有 DSH 不认的档位时不提供档位选择')
     const saved = JSON.parse(readFileSync(process.env.DSH_CHATGPT_BIND_FILE))
-    assert.equal(saved.modelCatalogVersion, 3)
+    assert.equal(saved.modelCatalogVersion, 4)
+    assert.equal(model('discovered').contextWindow, 272000)
+    assert.equal(saved.models.find(m => m.id === 'discovered').contextWindow, 272000)
+    assert.equal(provider().defaultMaxTokens, 128000)
     assert.ok(saved.models.find(m => m.id === 'discovered').supportedWireEfforts.includes('ultra'), '原始 wire 档位要存下来，供以后 DSH 支持时用')
     assert.deepEqual(saved.models.find(m => m.id === 'discovered').input, ['text', 'image'], '模态能力随目录缓存，断网时沿用')
     assert.ok(saved.models.find(m => m.id === 'unknown-only').supportedWireEfforts.includes('ultra'))
     await plugin.intervalCallbacks[0]()
     assert.equal(attempts, 2, '升级完的缓存下轮不再重复拉目录')
     console.log('per-model reasoning catalog and legacy binding upgrade: PASS')
+  } finally { await plugin.cleanup() }
+}
+
+// 已是 v4 的缓存：切换扩展模式也要刷新，但不能每次同步都请求目录。
+for (const enabled of [true, false]) {
+  if (enabled) process.env.DSH_CHATGPT_EXTENDED_CONTEXT = 'on'
+  else delete process.env.DSH_CHATGPT_EXTENDED_CONTEXT
+  let attempts = 0
+  const plugin = await startPlugin({
+    session: seedSession(),
+    bindFlag: seedFlag({ modelCatalogVersion: 4, extendedContext: !enabled,
+      models: [{ id: 'example', name: 'example', contextWindow: enabled ? 272000 : 872000 }] }),
+    fetch: async function () {
+      attempts++
+      return Response.json({ models: [{ slug: 'example', context_window: 272000, max_context_window: 872000 }] })
+    },
+  })
+  try {
+    await pollUntil(async () => (await plugin.status()).ok)
+    await plugin.intervalCallbacks[0]()
+    assert.equal(attempts, 1)
+    const provider = plugin.sections['llm-pi-ai'].providers['chatgpt-siwc']
+    assert.equal(provider.models[0].contextWindow, enabled ? 872000 : 272000)
+    assert.equal(JSON.parse(readFileSync(process.env.DSH_CHATGPT_BIND_FILE)).extendedContext, enabled)
   } finally { await plugin.cleanup() }
 }
 

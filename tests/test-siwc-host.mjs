@@ -51,6 +51,19 @@ assert.equal(settingsServiceReady(described), true)
 assert.equal(settingsServiceReady({ mutate() {} }), false)
 assert.equal(settingsServiceReady(null), false)
 
+{
+  const normal = { id: 'x', name: 'X', contextWindow: 272000 }
+  const extended = { ...normal, contextWindow: 872000 }
+  const custom = { ...normal, contextWindow: 200000 }
+  assert.deepEqual(routeModel(extended, normal, normal), extended)
+  assert.deepEqual(routeModel(normal, extended, extended), normal)
+  assert.deepEqual(routeModel(extended, custom, normal), custom)
+  assert.deepEqual(routeModel(extended, custom, normal, 256000), custom)
+  assert.equal(routeModel(extended, normal, normal, 256000).contextWindow, undefined)
+  assert.equal(routeModel({ id: 'x', name: 'X' }, normal, normal).contextWindow, undefined)
+  assert.equal(routeModel({ ...normal, contextWindow: -1 }).contextWindow, undefined)
+}
+
 // routeModel / routeValue：目录给的 input 落到路由的模型条目上，
 // 用户手工改过的输入方式保留，目录没给能力时沿用现有配置。
 {
