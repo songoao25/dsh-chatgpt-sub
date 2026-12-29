@@ -2,6 +2,15 @@
 
 本项目的版本记录遵循 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/) 与 [语义化版本](https://semver.org/lang/zh-CN/)。
 
+## [1.1.3](https://github.com/songoao25/dsh-chatgpt-sub/compare/v1.1.2...v1.1.3) (2026-12-29)
+
+
+### Bug Fixes
+
+* **host:** honor SIWC model context windows and opt into advertised maxima ([#128](https://github.com/songoao25/dsh-chatgpt-sub/issues/128)) ([c9a5a31](https://github.com/songoao25/dsh-chatgpt-sub/commit/c9a5a31bf4e559e69f5007dd4e0946720facc587))
+* **host:** preserve applied model configuration and safe fallback ([#132](https://github.com/songoao25/dsh-chatgpt-sub/issues/132)) ([11cfd0e](https://github.com/songoao25/dsh-chatgpt-sub/commit/11cfd0eba0cdd0297163f6e43993aaa76d46f5ac))
+* **storage:** retain latest credential backup and verify Windows ACL ([#130](https://github.com/songoao25/dsh-chatgpt-sub/issues/130)) ([5c1c3ee](https://github.com/songoao25/dsh-chatgpt-sub/commit/5c1c3ee36a15a2c717c4061899682e8f974a56b4))
+
 ## [1.1.2](https://github.com/songoao25/dsh-chatgpt-sub/compare/v1.1.1...v1.1.2) (2026-12-28)
 
 
