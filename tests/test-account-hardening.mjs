@@ -1,64 +1,51 @@
 import assert from 'node:assert/strict'
-import { mkdtempSync, readFileSync, readdirSync, unlinkSync, writeFileSync } from 'node:fs'
+import { mkdtempSync, readFileSync, readdirSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { execFileSync } from 'node:child_process'
-import { backupFile, parseFileSddl } from '../src/account-storage.js'
+import { atomicWriteJson, backupFile } from '../src/account-storage.js'
 import { isAccountId, normalizeDisplayName } from '../src/accounts.js'
 import { keepCodexQuota } from '../src/codex-quota.js'
 
 // 备份只保留最近一份（含完整凭据，不无限累积）
 const dir = mkdtempSync(join(tmpdir(), 'acct-hardening-'))
 const file = join(dir, 'siwc-session.json')
-// Windows-only diagnostics run on a separate synthetic, non-credential file. Never
-// print account identifiers, file paths, or raw ACLs to CI. Keep the production
-// verifier's original failure and the Windows merge gate in force.
-function diagnoseSyntheticWindowsAcl() {
-  const probe = join(dir, 'acl-probe.txt')
-  const audit = join(dir, 'acl-probe.audit')
-  const system32 = join(process.env.SystemRoot || 'C:\\Windows', 'System32')
-  let phase = 'create'
-  try {
-    writeFileSync(probe, 'synthetic non-credential data', { mode: 0o600, flag: 'wx' })
-    phase = 'whoami'
-    const owner = /S-1-5-[0-9-]+/.exec(execFileSync(join(system32, 'whoami.exe'), ['/user', '/fo', 'csv', '/nh'], { encoding: 'utf8' }))?.[0]
-    assert.ok(owner)
-    phase = 'icacls grant'
-    execFileSync(join(system32, 'icacls.exe'), [probe, '/inheritance:r', '/grant:r', '*' + owner + ':F', '/q'])
-    phase = 'icacls save'
-    execFileSync(join(system32, 'icacls.exe'), [probe, '/save', audit, '/q'])
-    phase = 'file decode'
-    const raw = readFileSync(audit)
-    const encoding = (raw[0] === 255 && raw[1] === 254) || raw[1] === 0 ? 'utf16le' : 'utf8'
-    const sddl = raw.toString(encoding).split(/\r?\n/).find(line => line.includes('D:') && line.includes('(')) || ''
-    const match = /D:(.*?)(?=[OGS]:|$)/.exec(sddl)
-    const control = match?.[1].split('(')[0]
-    const aces = [...(match?.[1] || '').matchAll(/\(([^()]*)\)/g)].map(m => {
-      const [type, flags, rights, , , trustee] = m[1].split(';')
-      return { type, flags, rights, trustee: trustee === owner ? 'current-sid' : /^[A-Z]{2}$/.test(trustee || '') ? trustee : 'other' }
-    })
-    console.log('Synthetic ACL icacls audit:', JSON.stringify({ rawLength: raw.length, encoding, sddlFound: !!sddl, control, aces, strictParserAccepted: parseFileSddl(sddl, owner) }))
-    phase = 'independent ACL inspection'
-    const script = "$a=Get-Acl -LiteralPath $env:DSH_SYNTHETIC_ACL_PATH; $sid=[System.Security.Principal.WindowsIdentity]::GetCurrent().User; [pscustomobject]@{Protected=$a.AreAccessRulesProtected;OwnerMatches=($a.GetOwner([System.Security.Principal.SecurityIdentifier])-eq $sid);Rules=@($a.GetAccessRules($true,$true,[System.Security.Principal.SecurityIdentifier]) | ForEach-Object { [pscustomobject]@{CurrentUser=($_.IdentityReference -eq $sid);Inherited=$_.IsInherited;Type=[string]$_.AccessControlType;Rights=[int]$_.FileSystemRights} })} | ConvertTo-Json -Compress -Depth 4"
-    const independent = execFileSync(join(system32, 'WindowsPowerShell', 'v1.0', 'powershell.exe'), ['-NoProfile', '-NonInteractive', '-Command', script], { encoding: 'utf8', env: { ...process.env, DSH_SYNTHETIC_ACL_PATH: probe } })
-    console.log('Synthetic ACL independent audit:', independent.trim())
-  } catch (error) {
-    console.log('Synthetic ACL diagnostic phase failed:', phase, 'exit:', error.status ?? 'n/a')
-  } finally {
-    for (const path of [probe, audit]) try { unlinkSync(path) } catch {}
-  }
+// On Windows verify the final on-disk file independently, through native
+// access-rule enumeration, including ownership and protection after rename.
+function assertOwnerOnlyWindowsAcl(path) {
+  if (process.platform !== 'win32') return
+  const systemRoot = process.env.SystemRoot || 'C:\\Windows'
+  const script = [
+    "$ErrorActionPreference='Stop'",
+    "$a=[System.IO.File]::GetAccessControl($env:DSH_SYNTHETIC_ACL_PATH)",
+    "$sid=[System.Security.Principal.WindowsIdentity]::GetCurrent().User",
+    "$rules=@($a.GetAccessRules($true,$true,[System.Security.Principal.SecurityIdentifier]))",
+    "if (!$a.AreAccessRulesProtected -or !$a.GetOwner([System.Security.Principal.SecurityIdentifier]).Equals($sid) -or $rules.Count -ne 1) { exit 1 }",
+    "$r=$rules[0]",
+    "if ($r.IsInherited -or !$r.IdentityReference.Equals($sid) -or $r.AccessControlType -ne [System.Security.AccessControl.AccessControlType]::Allow -or [int]$r.FileSystemRights -ne [int][System.Security.AccessControl.FileSystemRights]::FullControl) { exit 1 }",
+    "[Console]::WriteLine('OWNER_ONLY')",
+  ].join('\n')
+  const result = execFileSync(join(systemRoot, 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe'),
+    ['-NoLogo', '-NoProfile', '-NonInteractive', '-Command', script], {
+      encoding: 'utf8', windowsHide: true,
+      env: { SystemRoot: systemRoot, WINDIR: systemRoot, DSH_SYNTHETIC_ACL_PATH: path },
+    }).trim()
+  assert.equal(result, 'OWNER_ONLY')
 }
-
 writeFileSync(file, '{"v":1}')
-try { backupFile(file) } catch (error) {
-  if (process.platform === 'win32') diagnoseSyntheticWindowsAcl()
-  throw error
-}
+const firstBackup = backupFile(file)
+assertOwnerOnlyWindowsAcl(firstBackup)
 writeFileSync(file, '{"v":2}')
-backupFile(file)
+const secondBackup = backupFile(file)
+assertOwnerOnlyWindowsAcl(secondBackup)
 const backups = readdirSync(dir).filter((n) => n.includes('.backup-'))
 assert.equal(backups.length, 1, 'only latest credential backup kept')
 assert.equal(readFileSync(join(dir, backups[0]), 'utf8'), '{"v":2}', 'latest backup has the latest saved contents')
+const atomic = join(dir, "private test '文件'.json")
+atomicWriteJson(atomic, { synthetic: true })
+assert.deepEqual(JSON.parse(readFileSync(atomic, 'utf8')), { synthetic: true })
+assertOwnerOnlyWindowsAcl(atomic)
+if (process.platform === 'win32') console.log('synthetic backups and atomic file have owner-only protected ACL: PASS')
 
 // 前导零 id 不是合法账号 id（防别名账号）
 assert.equal(isAccountId('acct-1'), true)
