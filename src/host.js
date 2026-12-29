@@ -184,8 +184,8 @@ const OAUTH_CALLBACK_TIMEOUT_MS = Number(process.env.DSH_CHATGPT_OAUTH_TIMEOUT_M
 // 旧绑定文件只缓存了模型 id 和名字，没有档位能力。版本号对不上时下轮
 // 同步重新拉一次目录补齐，拉不到就沿用旧缓存、这一轮不升级。
 // v3：目录开始记录 input_modalities，旧绑定要重拉一次补齐模态。
-// v4：缓存当前窗口模式下的逐模型 contextWindow。切换模式时也重新拉取。
-const MODEL_CATALOG_VERSION = 4
+// v5：扩展缓存同时保留普通声明，关闭扩展模式时离线也能降级。
+const MODEL_CATALOG_VERSION = 5
 const EXTENDED_CONTEXT = process.env.DSH_CHATGPT_EXTENDED_CONTEXT === 'on'
 const SYNC_INTERVAL_MS = 10 * 60 * 1000
 const REFRESH_AHEAD_MS = 10 * 60 * 1000
@@ -246,7 +246,13 @@ function readBindFlagAt(names) {
       email: typeof data.email === 'string' && data.email.length > 0 ? data.email : null,
       plan: typeof data.plan === 'string' && data.plan.length > 0 ? data.plan : null,
       modelCatalogVersion: data.modelCatalogVersion,
-      extendedContext: data.extendedContext === true,
+      extendedContext: typeof data.extendedContext === 'boolean' ? data.extendedContext : undefined,
+      appliedContextWindows: Array.isArray(data.appliedContextWindows)
+        ? data.appliedContextWindows.filter(item => item && typeof item.id === 'string' && validContextWindow(item.contextWindow))
+        : undefined,
+      pendingContextWindows: Array.isArray(data.pendingContextWindows)
+        ? data.pendingContextWindows.filter(item => item && typeof item.id === 'string' && validContextWindow(item.contextWindow))
+        : undefined,
       models: Array.isArray(data.models) ? data.models.filter(function (m) { return m && typeof m.id === 'string' }) : [],
     }
   } catch (err) {
@@ -415,12 +421,45 @@ function waitForOpener(child) {
 // 目录里的一个模型 → 写进路由配置的模型条目。
 // input 与 reasoningEfforts 一样：用户手工改过的值保留，只有「没写过」或
 // 「还是上一轮目录同步生成的值」才跟目录更新。
-export function routeModel(model, configured, previous, providerWindow = DEFAULT_CONTEXT_WINDOW) {
+const validContextWindow = value => Number.isSafeInteger(value) && value > 0
+
+// Never continue an automatically extended budget after explicit opt-out.
+// v4 extended caches have no separate standard declaration; retain the
+// model and its other metadata, but return to the provider default.
+function requiresSafeDowngrade(previousFlag) {
+  return !EXTENDED_CONTEXT && (previousFlag?.extendedContext !== false || previousFlag.pendingContextWindows !== undefined)
+}
+
+function cachedModelsForWindowMode(models, previousFlag) {
+  const version = previousFlag?.modelCatalogVersion
+  const knownWindowSchema = version === 4 || version === 5
+  if (knownWindowSchema && (previousFlag?.extendedContext === false || (previousFlag?.extendedContext === true && EXTENDED_CONTEXT))) return models
+  return models.map(model => {
+    const { contextWindow, standardContextWindow, ...rest } = model
+    if (version === 5 && validContextWindow(standardContextWindow)) {
+      return { ...rest, contextWindow: standardContextWindow }
+    }
+    return rest
+  })
+}
+
+// Undefined means a legacy record without provenance; null means a known
+// manual/default-managed model. Only exact last *applied* automatic values
+// may be replaced. A raw standard declaration is not evidence of a write.
+function managesContextWindow(configured, previous, previousApplied) {
+  const value = configured?.contextWindow
+  if (!validContextWindow(value)) return true
+  return previousApplied === undefined ? value === previous?.contextWindow
+    : Array.isArray(previousApplied) ? previousApplied.includes(value) : value === previousApplied
+}
+
+export function routeModel(model, configured, previous, providerWindow = DEFAULT_CONTEXT_WINDOW, previousApplied) {
   const entry = { ...configured, id: model.id }
   if (entry.name === undefined || entry.name === previous?.name) entry.name = model.name
   // 不用逐模型值遮住用户改过的 Provider 默认值。只更新或撤回上轮自动写入的窗口。
-  if (entry.contextWindow === undefined || entry.contextWindow === previous?.contextWindow) {
-    if (providerWindow === DEFAULT_CONTEXT_WINDOW && Number.isSafeInteger(model.contextWindow) && model.contextWindow > 0) {
+  if (managesContextWindow(configured, previous, previousApplied)) {
+    const effectiveProviderWindow = validContextWindow(providerWindow) ? providerWindow : DEFAULT_CONTEXT_WINDOW
+    if (effectiveProviderWindow === DEFAULT_CONTEXT_WINDOW && validContextWindow(model.contextWindow)) {
       entry.contextWindow = model.contextWindow
     } else {
       delete entry.contextWindow
@@ -971,6 +1010,22 @@ export default {
       function flag() { return readBindFlagAt(names) }
       function writeFlag(data) { return writeBindFlagAt(names, data) }
 
+      // Persist the actual auto-written value separately from raw catalog data.
+      // Never upgrade the catalog version just because a cached route worked.
+      function rememberRouteContext(current, route, fetchedModels) {
+        if (!route.ok) return false
+        const latest = flag()
+        if (!latest.bound || latest.boundAt !== current.boundAt) return false
+        if (fetchedModels || latest.pendingContextWindows !== undefined || !isDeepStrictEqual(latest.appliedContextWindows, route.appliedContextWindows)) {
+          try {
+            writeFlag({ ...latest, appliedContextWindows: route.appliedContextWindows, pendingContextWindows: undefined,
+              ...(fetchedModels ? { models: fetchedModels, modelCatalogVersion: MODEL_CATALOG_VERSION, extendedContext: EXTENDED_CONTEXT } : {}) })
+          } catch (err) { return false }
+        }
+        if (fetchedModels) modelsCache = fetchedModels
+        return true
+      }
+
       function entry() { return findAccountEntry(accountIndex, accountId) }
 
       function routeName() {
@@ -1020,7 +1075,23 @@ export default {
         return proxyStarting
       }
 
-      function routeValue(baseUrl, models, existingModels, previousModels, providerWindow) {
+      function routeValue(baseUrl, models, existingModels, previousModels, providerWindow, previousApplied, previousPending, applied, priorActual) {
+        const incomingIds = new Set(models.map(model => model.id))
+        function previousAutoFor(id) {
+          return previousApplied === undefined && previousPending === undefined ? undefined
+            : [previousApplied?.find(item => item.id === id)?.contextWindow,
+               previousPending?.find(item => item.id === id)?.contextWindow].filter(validContextWindow)
+        }
+        // Until settings actually commit, old models removed by a new
+        // catalog still exist in the host. Preserve their known auto marker
+        // in the before-image of the journal.
+        for (const configured of existingModels) {
+          if (incomingIds.has(configured.id)) continue
+          const previous = previousModels.find(item => item.id === configured.id)
+          if (validContextWindow(configured.contextWindow) && managesContextWindow(configured, previous, previousAutoFor(configured.id))) {
+            priorActual.push({ id: configured.id, contextWindow: configured.contextWindow })
+          }
+        }
         return {
           displayName: routeName(),
           api: 'openai-responses',
@@ -1029,7 +1100,13 @@ export default {
           models: models.map(function (model) {
             const configured = existingModels.find(function (item) { return item.id === model.id })
             const previous = previousModels.find(function (item) { return item.id === model.id })
-            return routeModel(model, configured, previous, providerWindow)
+            const priorAuto = previousAutoFor(model.id)
+            const routed = routeModel(model, configured, previous, providerWindow, priorAuto)
+            if (managesContextWindow(configured, previous, priorAuto)) {
+              if (validContextWindow(configured?.contextWindow)) priorActual.push({ id: model.id, contextWindow: configured.contextWindow })
+              if (validContextWindow(routed.contextWindow)) applied.push({ id: model.id, contextWindow: routed.contextWindow })
+            }
+            return routed
           }),
           defaultContextWindow: DEFAULT_CONTEXT_WINDOW,
           defaultMaxTokens: DEFAULT_MAX_TOKENS,
@@ -1051,8 +1128,12 @@ export default {
           if (existing && existing.apiKeyEnv !== names.tokenRef) {
             return { ok: false, owned: false, code: 'route.occupied', message: MSG_ROUTE_CONFLICT }
           }
-          const value = { ...existing, ...routeValue(proxy.baseUrl, models, existing?.models || [], flagValue.models || [], existing?.defaultContextWindow) }
-          for (const key of ['defaultContextWindow', 'defaultMaxTokens', 'defaultInput', 'transport']) if (existing?.[key] !== undefined) value[key] = existing[key]
+          const appliedContextWindows = []
+          const priorActualContextWindows = []
+          const value = { ...existing, ...routeValue(proxy.baseUrl, models, existing?.models || [], flagValue.models || [], existing?.defaultContextWindow, flagValue.appliedContextWindows, flagValue.pendingContextWindows, appliedContextWindows, priorActualContextWindows) }
+          for (const key of ['defaultContextWindow', 'defaultMaxTokens', 'defaultInput', 'transport']) {
+            if (existing?.[key] !== undefined && (key !== 'defaultContextWindow' || validContextWindow(existing[key]))) value[key] = existing[key]
+          }
           // pi-ai 只在 provider 声明 supportsStrictMode 时，才会把 strict
           // 标志写进发往订阅线路的工具定义。没声明时标志被省略，可选参数的
           // 工具会被上游塞进多余的空字符串参数。默认声明支持；用户自己在
@@ -1063,9 +1144,21 @@ export default {
             : {}
           value.compat = { supportsStrictMode: true, ...existingCompat }
           if (!existing || JSON.stringify(existing) !== JSON.stringify(value)) {
+            // Write intent BEFORE mutating settings. A crash after mutation
+            // but before committing catalog metadata must not turn a former
+            // auto budget into a manual override. No intent is needed for a
+            // genuinely new unbound route, which recovery already removes.
+            if (flagValue.bound && !isDeepStrictEqual(priorActualContextWindows, appliedContextWindows)) {
+              const latest = flag()
+              if (!latest.bound || latest.boundAt !== flagValue.boundAt) {
+                return { ok: false, owned: false, code: 'route.create-failed', message: '账号状态已变化，请重试' }
+              }
+              writeFlag({ ...latest, appliedContextWindows: priorActualContextWindows,
+                pendingContextWindows: appliedContextWindows })
+            }
             await service.mutate('llm-pi-ai', [{ op: 'set', path: ['providers', names.providerId], value: value }])
           }
-          return { ok: true, owned: true }
+          return { ok: true, owned: true, appliedContextWindows }
         } catch (err) {
           return { ok: false, owned: false, code: 'route.create-failed', message: 'ChatGPT 通道没建起来，稍后会自动再试一次' }
         }
@@ -1224,6 +1317,8 @@ export default {
           return
         }
 
+        const safeDowngrade = requiresSafeDowngrade(current)
+        if (safeDowngrade) await clearToken()
         let session
         try { session = await readSession() } catch (error) {
           state.ok = false
@@ -1265,10 +1360,17 @@ export default {
           // 只是不让「续期没成」顺带把「还能用的登录」也掐掉。
           if (session.expiresAt > now) {
             try {
-              await injectToken(session.accessToken, session.expiresAt)
+              if (!safeDowngrade) await injectToken(session.accessToken, session.expiresAt)
               await ensureProxy()
-              const cached = modelsCache.length ? modelsCache : current.models || []
-              if (cached.length) { const route = await ensureRoute(current, cached); state.routeConfigured = route.ok }
+              const cached = cachedModelsForWindowMode(modelsCache.length ? modelsCache : current.models || [], current)
+              if (cached.length) {
+                const route = await ensureRoute(current, cached)
+                state.routeConfigured = route.ok
+                if (route.ok) {
+                  const saved = rememberRouteContext(current, route)
+                  if (safeDowngrade && saved) await injectToken(session.accessToken, session.expiresAt)
+                }
+              }
             } catch (err) {}
           } else {
             await clearToken()
@@ -1301,7 +1403,7 @@ export default {
           return
         }
 
-        if (!(await injectToken(active.accessToken, active.expiresAt))) {
+        if (!safeDowngrade && !(await injectToken(active.accessToken, active.expiresAt))) {
           state.ok = false
           state.lastSyncAt = now
           state.expiresAt = active.planExpiresAt
@@ -1322,7 +1424,7 @@ export default {
             modelsFetchFailure = fetched.failure
           }
         }
-        const models = fetchedModels || modelsCache
+        const models = fetchedModels || cachedModelsForWindowMode(modelsCache, current)
         if (models.length === 0) {
           // 没读到模型就不能算同步成功：以前这里拿空数组照样写路由并置 ok，
           // 界面显示「已连接」，实际没有任何模型可用，用户无从知道卡在哪。
@@ -1346,6 +1448,10 @@ export default {
         await ensureProxy()
         const route = await ensureRoute(current, models)
         if (!route.ok) {
+          // A failed opt-out must not leave the old expanded route usable.
+          // Only clear the injected token; the stored authorized session
+          // remains intact and the next sync can recover.
+          if (requiresSafeDowngrade(current)) await clearToken()
           state.ok = false
           state.lastSyncAt = now
           state.expiresAt = active.planExpiresAt
@@ -1354,13 +1460,24 @@ export default {
           return
         }
 
-        if (fetchedModels) {
-          const latest = flag()
-          if (!latest.bound || latest.boundAt !== current.boundAt) return
-          modelsCache = fetchedModels
-          try { writeFlag({ ...latest, models: fetchedModels, modelCatalogVersion: MODEL_CATALOG_VERSION, extendedContext: EXTENDED_CONTEXT }) } catch (err) {}
+        if (!rememberRouteContext(current, route, fetchedModels)) {
+          // The route may be usable but provenance was not saved; don't report
+          // a successful catalog refresh or let the next sync assume ownership.
+          state.ok = false
+          state.lastSyncAt = now
+          state.expiresAt = active.planExpiresAt
+          state.routeConfigured = true
+          state.error = { kind: 'storage', code: 'storage.write', message: '模型配置元数据保存失败，稍后重试' }
+          return
         }
 
+        if (safeDowngrade && !(await injectToken(active.accessToken, active.expiresAt))) {
+          state.ok = false
+          state.lastSyncAt = now
+          state.expiresAt = active.planExpiresAt
+          state.error = { kind: 'credentials', code: 'credentials.sync-failed', message: '登录信息同步到 DSH 失败，请重试或重新绑定' }
+          return
+        }
         state.ok = true
         state.lastSyncAt = now
         state.expiresAt = active.planExpiresAt
@@ -1589,19 +1706,23 @@ export default {
           // 恢复旧 session，用户顶多是「这次没绑上」，而不是「旧的也没了」。
           const previousSession = input.recoverStorage ? input.existingSession : await readSession()
           const previousFlag = flag()
+          const previousModelsCache = modelsCache
           const priorRoute = readSettingsSection(settings(), 'llm-pi-ai')?.providers?.[names.providerId]
           const priorSelection = ctx.get('agentDefaultModel')?.currentSelection?.()
           const previousIndex = accountIndex
+          const restorePreviousToken = !requiresSafeDowngrade(previousFlag) && Boolean(tokenRef.value && tokenRef.expiresAt > Date.now())
+          if (requiresSafeDowngrade(previousFlag)) await clearToken()
           rollbackOAuth = async function () {
+            modelsCache = previousModelsCache
             if (previousSession) await store.replace(previousSession)
             else await deleteSession()
-            if (previousSession?.expiresAt > Date.now()) await injectToken(previousSession.accessToken, previousSession.expiresAt)
-            else await clearToken()
+            await clearToken()
             const settingService = settings()
             if (settingsServiceReady(settingService)) await settingService.mutate('llm-pi-ai', [{ op: priorRoute ? 'set' : 'unset', path: ['providers', names.providerId], ...(priorRoute ? { value: priorRoute } : {}) }])
             if (priorSelection) await ctx.get('agentDefaultModel')?.saveSelection?.(priorSelection)
             if (previousFlag.ok) writeFlag(previousFlag)
             writeAccountIndex(previousIndex)
+            if (restorePreviousToken && previousSession?.expiresAt > Date.now()) await injectToken(previousSession.accessToken, previousSession.expiresAt)
           }
           if (input.recoverStorage) await store.replace(session)
           else await saveSession(session)
@@ -1614,7 +1735,8 @@ export default {
           }
 
           const fetched = await fetchModels(session.accessToken)
-          const models = fetched.models || modelsCache
+          const rawModels = fetched.models || modelsCache
+          const models = fetched.models || cachedModelsForWindowMode(rawModels, previousFlag)
           if (!models || models.length === 0) {
             await abandonNewSession()
             const mapped = modelsFailure(fetched.failure)
@@ -1626,8 +1748,6 @@ export default {
             }
             return
           }
-          modelsCache = models
-
           const routeResult = await ensureRoute(previousFlag, models)
           if (!routeResult.ok) {
             await abandonNewSession()
@@ -1670,7 +1790,8 @@ export default {
             subject: subject,
             email: session.email,
             plan: session.plan,
-            models: models,
+            models: rawModels,
+            appliedContextWindows: routeResult.appliedContextWindows,
             modelCatalogVersion: fetched.models ? MODEL_CATALOG_VERSION : previousFlag.modelCatalogVersion,
             extendedContext: fetched.models ? EXTENDED_CONTEXT : previousFlag.extendedContext,
             defaultModel: pickDefaultModel(models, input.previousModel),
@@ -1681,6 +1802,7 @@ export default {
             credentialManaged: true,
           })
           writeAccountIndex(upsertAccountEntry(accountIndex, accountId, {}))
+          modelsCache = rawModels
           rollbackOAuth = null
           bound = true
           state.ok = true

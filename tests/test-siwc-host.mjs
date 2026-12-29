@@ -62,6 +62,9 @@ assert.equal(settingsServiceReady(null), false)
   assert.equal(routeModel(extended, normal, normal, 256000).contextWindow, undefined)
   assert.equal(routeModel({ id: 'x', name: 'X' }, normal, normal).contextWindow, undefined)
   assert.equal(routeModel({ ...normal, contextWindow: -1 }).contextWindow, undefined)
+  for (const invalid of [0, -1, '123', null, NaN, 1.5]) {
+    assert.equal(routeModel(normal, { ...normal, contextWindow: invalid }, normal).contextWindow, 272000)
+  }
 }
 
 // routeModel / routeValue：目录给的 input 落到路由的模型条目上，

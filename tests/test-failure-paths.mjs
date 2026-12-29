@@ -199,8 +199,8 @@ async function startPlugin(scenario) {
   if (scenario.bindFlag) writeFileSync(process.env.DSH_CHATGPT_BIND_FILE, JSON.stringify(scenario.bindFlag, null, 2) + '\n')
 
   const records = new Map()
-  const values = new Map()
-  const sections = { 'llm-pi-ai': { providers: {} } }
+  const values = new Map(scenario.initialValues || [])
+  const sections = { 'llm-pi-ai': { providers: scenario.providers || {} } }
   let selection = { provider: 'deepseek-official', model: 'synthetic' }
   if (scenario.session) records.set('chatgpt-sub/session', { kind: 'grant', payload: scenario.session })
 
@@ -212,17 +212,19 @@ async function startPlugin(scenario) {
       return records.get(key)
     },
     async deleteRecord(key) { records.delete(key) },
-    async set(name, value) { values.set(name, value) },
-    async unset(name) { values.delete(name) },
+    async set(name, value) { if (scenario.beforeCredentialSet) await scenario.beforeCredentialSet(name, value, sections); values.set(name, value) },
+    async unset(name) { values.delete(name); if (scenario.afterCredentialUnset) await scenario.afterCredentialUnset(name) },
     async resolve(name) { return values.has(name) ? { value: values.get(name), source: 'test' } : undefined },
   }
   const settings = {
     describe() { return Object.entries(sections).map(function ([ns, value]) { return { ns, value } }) },
     async mutate(ns, operations) {
+      if (scenario.beforeSettingsMutate) await scenario.beforeSettingsMutate(operations)
       for (const operation of operations) {
         if (operation.op === 'set') sections[ns].providers[operation.path[1]] = operation.value
         else delete sections[ns].providers[operation.path[1]]
       }
+      if (scenario.afterSettingsMutate) await scenario.afterSettingsMutate(operations)
     },
   }
   globalThis.fetch = scenario.fetch
@@ -421,7 +423,7 @@ function seedFlag(overrides) {
     assert.deepEqual(model('previous').reasoningEfforts, { low: 'low' }, '上轮同步生成的档位表要被新目录替换')
     assert.equal(model('unknown-only').reasoningEfforts, false, '只有 DSH 不认的档位时不提供档位选择')
     const saved = JSON.parse(readFileSync(process.env.DSH_CHATGPT_BIND_FILE))
-    assert.equal(saved.modelCatalogVersion, 4)
+    assert.equal(saved.modelCatalogVersion, 5)
     assert.equal(model('discovered').contextWindow, 272000)
     assert.equal(saved.models.find(m => m.id === 'discovered').contextWindow, 272000)
     assert.equal(provider().defaultMaxTokens, 128000)
@@ -434,14 +436,14 @@ function seedFlag(overrides) {
   } finally { await plugin.cleanup() }
 }
 
-// 已是 v4 的缓存：切换扩展模式也要刷新，但不能每次同步都请求目录。
+// 已是 v5 的缓存：切换扩展模式也要刷新，但不能每次同步都请求目录。
 for (const enabled of [true, false]) {
   if (enabled) process.env.DSH_CHATGPT_EXTENDED_CONTEXT = 'on'
   else delete process.env.DSH_CHATGPT_EXTENDED_CONTEXT
   let attempts = 0
   const plugin = await startPlugin({
     session: seedSession(),
-    bindFlag: seedFlag({ modelCatalogVersion: 4, extendedContext: !enabled,
+    bindFlag: seedFlag({ modelCatalogVersion: 5, extendedContext: !enabled,
       models: [{ id: 'example', name: 'example', contextWindow: enabled ? 272000 : 872000 }] }),
     fetch: async function () {
       attempts++
@@ -459,6 +461,235 @@ for (const enabled of [true, false]) {
 }
 
 // =====================================================================================
+// Opting out must stop automatically using a stale extended budget even offline.
+{
+  delete process.env.DSH_CHATGPT_EXTENDED_CONTEXT
+  let unavailable = true
+  const plugin = await startPlugin({
+    session: seedSession(),
+    bindFlag: seedFlag({ modelCatalogVersion: 4, extendedContext: true,
+      models: [{ id: 'example', name: 'example', contextWindow: 872000 }] }),
+    fetch: async function () {
+      if (unavailable) throw networkError('ENOTFOUND', 'synthetic offline')
+      return Response.json({ models: [{ slug: 'example', context_window: 272000, max_context_window: 872000 }] })
+    },
+  })
+  try {
+    await pollUntil(async () => (await plugin.status()).ok)
+    const provider = () => plugin.sections['llm-pi-ai'].providers['chatgpt-siwc']
+    assert.equal(provider().models[0].contextWindow, undefined, 'opt-out must not retain stale extended budget')
+    assert.equal(provider().defaultContextWindow, 128000)
+    assert.equal(JSON.parse(readFileSync(process.env.DSH_CHATGPT_BIND_FILE)).extendedContext, true, 'catalog still needs successful refresh')
+    unavailable = false
+    await plugin.intervalCallbacks[0]()
+    assert.equal(provider().models[0].contextWindow, 272000)
+    assert.equal(JSON.parse(readFileSync(process.env.DSH_CHATGPT_BIND_FILE)).extendedContext, false)
+    assert.equal(JSON.parse(readFileSync(process.env.DSH_CHATGPT_BIND_FILE)).modelCatalogVersion, 5)
+  } finally { await plugin.cleanup() }
+}
+
+// When a new catalog omits a prior model, a settings-write failure
+// must retain the omitted model's prior auto provenance for recovery.
+{
+  delete process.env.DSH_CHATGPT_EXTENDED_CONTEXT
+  let failBeforeWrite = true
+  const plugin = await startPlugin({
+    session: seedSession(),
+    bindFlag: seedFlag({ modelCatalogVersion: 5, extendedContext: true,
+      models: [{ id: 'old', name: 'old', contextWindow: 872000, standardContextWindow: 272000 }],
+      appliedContextWindows: [{ id: 'old', contextWindow: 872000 }] }),
+    providers: { 'chatgpt-siwc': { apiKeyEnv: 'CHATGPT_SIWC_TOKEN', models: [{ id: 'old', contextWindow: 872000 }], defaultContextWindow: 128000 } },
+    fetch: async () => {
+      if (!failBeforeWrite) throw networkError('ENOTFOUND', 'synthetic offline')
+      return Response.json({ models: [{ slug: 'new', context_window: 300000 }] })
+    },
+    beforeSettingsMutate(ops) {
+      if (failBeforeWrite && ops.some(op => op.value?.models?.[0]?.id === 'new')) {
+        const flag = JSON.parse(readFileSync(process.env.DSH_CHATGPT_BIND_FILE))
+        assert.deepEqual(flag.appliedContextWindows, [{ id: 'old', contextWindow: 872000 }])
+        assert.deepEqual(flag.pendingContextWindows, [{ id: 'new', contextWindow: 300000 }])
+        throw new Error('synthetic interruption before settings write')
+      }
+    },
+  })
+  try {
+    await pollUntil(async () => { const status = await plugin.status(); return status.lastSyncAt ? status : null })
+    assert.equal(plugin.sections['llm-pi-ai'].providers['chatgpt-siwc'].models[0].id, 'old')
+    assert.equal(plugin.values.has('CHATGPT_SIWC_TOKEN'), false, 'failed opt-out must disable the injected credential')
+    assert.ok(plugin.records.has('chatgpt-sub/session'), 'stored authorized session must not be deleted')
+    failBeforeWrite = false
+    await plugin.intervalCallbacks[0]()
+    assert.equal(plugin.sections['llm-pi-ai'].providers['chatgpt-siwc'].models[0].contextWindow, 272000)
+    assert.equal(plugin.values.has('CHATGPT_SIWC_TOKEN'), true)
+  } finally { await plugin.cleanup() }
+}
+
+// A legacy v3 cache never declared a context-window schema. Keep its
+// model names while ignoring an unexpected numeric window until refresh.
+{
+  const plugin = await startPlugin({
+    session: seedSession(),
+    bindFlag: seedFlag({ modelCatalogVersion: 3,
+      models: [{ id: 'legacy', name: 'legacy', contextWindow: 876543 }] }),
+    fetch: async () => { throw networkError('ENOTFOUND', 'synthetic offline') },
+  })
+  try {
+    await pollUntil(async () => (await plugin.status()).ok)
+    const provider = plugin.sections['llm-pi-ai'].providers['chatgpt-siwc']
+    assert.equal(provider.models[0].id, 'legacy')
+    assert.equal(provider.models[0].contextWindow, undefined)
+    assert.equal(provider.defaultContextWindow, 128000)
+  } finally { await plugin.cleanup() }
+}
+
+// v5 retains the normal budget so opt-out works without a network or
+// incorrectly pinning the normal budget as a user-managed override.
+{
+  delete process.env.DSH_CHATGPT_EXTENDED_CONTEXT
+  let unavailable = true
+  const plugin = await startPlugin({
+    session: seedSession(),
+    bindFlag: seedFlag({ modelCatalogVersion: 5, extendedContext: true,
+      models: [{ id: 'example', name: 'example', contextWindow: 872000, standardContextWindow: 272000 },
+        { id: 'manual', name: 'manual', contextWindow: 872000, standardContextWindow: 272000 }] }),
+    fetch: async () => {
+      if (unavailable) throw networkError('ENOTFOUND', 'synthetic offline')
+      return Response.json({ models: [
+        { slug: 'example', context_window: 300000, max_context_window: 872000 },
+        { slug: 'manual', context_window: 300000, max_context_window: 872000 },
+      ] })
+    },
+  })
+  try {
+    await pollUntil(async () => (await plugin.status()).ok)
+    const provider = () => plugin.sections['llm-pi-ai'].providers['chatgpt-siwc']
+    assert.equal(provider().models[0].contextWindow, 272000)
+    provider().models[1].contextWindow = 200000
+    provider().defaultContextWindow = -1
+    await plugin.intervalCallbacks[0]()
+    assert.equal(provider().models[0].contextWindow, 272000)
+    assert.equal(provider().models[1].contextWindow, 200000)
+    assert.equal(provider().defaultContextWindow, 128000)
+    unavailable = false
+    await plugin.intervalCallbacks[0]()
+    assert.equal(provider().models[0].contextWindow, 300000)
+    assert.equal(provider().models[1].contextWindow, 200000)
+    assert.equal(JSON.parse(readFileSync(process.env.DSH_CHATGPT_BIND_FILE)).extendedContext, false)
+  } finally { await plugin.cleanup() }
+}
+
+// A manual value equal to the previous standard declaration must not
+// be guessed to be automatic if it was never written by the plugin.
+{
+  delete process.env.DSH_CHATGPT_EXTENDED_CONTEXT
+  const catalogModel = { id: 'example', name: 'example', contextWindow: 872000, standardContextWindow: 272000 }
+  const plugin = await startPlugin({
+    session: seedSession(),
+    bindFlag: seedFlag({ modelCatalogVersion: 5, extendedContext: true, models: [catalogModel] }),
+    providers: { 'chatgpt-siwc': { apiKeyEnv: 'CHATGPT_SIWC_TOKEN', models: [{ id: 'example', contextWindow: 272000 }], defaultContextWindow: 128000 } },
+    fetch: async () => Response.json({ models: [{ slug: 'example', context_window: 300000, max_context_window: 872000 }] }),
+  })
+  try {
+    await pollUntil(async () => (await plugin.status()).ok)
+    assert.equal(plugin.sections['llm-pi-ai'].providers['chatgpt-siwc'].models[0].contextWindow, 272000)
+    assert.deepEqual(JSON.parse(readFileSync(process.env.DSH_CHATGPT_BIND_FILE)).appliedContextWindows, [])
+  } finally { await plugin.cleanup() }
+}
+// After an offline fallback has actually written the normal budget, a
+// restart/opt-in may update that auto value while preserving other users' manual choices.
+{
+  process.env.DSH_CHATGPT_EXTENDED_CONTEXT = 'on'
+  const models = ['automatic', 'manual'].map(id => ({ id, name: id, contextWindow: 872000, standardContextWindow: 272000 }))
+  const plugin = await startPlugin({
+    session: seedSession(),
+    bindFlag: seedFlag({ modelCatalogVersion: 5, extendedContext: true, models,
+      appliedContextWindows: [{ id: 'automatic', contextWindow: 272000 }] }),
+    providers: { 'chatgpt-siwc': { apiKeyEnv: 'CHATGPT_SIWC_TOKEN', models: models.map(m => ({ id: m.id, contextWindow: 272000 })), defaultContextWindow: 128000 } },
+    // Mode already matches the raw cache, so the valid cached maximum
+    // is usable again without making a catalog request.
+    fetch: async () => { throw new Error('unexpected synthetic request') },
+  })
+  try {
+    await pollUntil(async () => (await plugin.status()).ok)
+    const provider = plugin.sections['llm-pi-ai'].providers['chatgpt-siwc']
+    assert.equal(provider.models[0].contextWindow, 872000)
+    assert.equal(provider.models[1].contextWindow, 272000)
+    assert.deepEqual(JSON.parse(readFileSync(process.env.DSH_CHATGPT_BIND_FILE)).appliedContextWindows, [{ id: 'automatic', contextWindow: 872000 }])
+  } finally { delete process.env.DSH_CHATGPT_EXTENDED_CONTEXT; await plugin.cleanup() }
+}
+
+// Inject a failure after DSH accepted the new route but before the metadata
+// commit. The persisted intent has to predate that mutation and survive it.
+{
+  process.env.DSH_CHATGPT_EXTENDED_CONTEXT = 'on'
+  let interrupted = false
+  const plugin = await startPlugin({
+    session: seedSession(),
+    bindFlag: seedFlag({ modelCatalogVersion: 5, extendedContext: false,
+      models: [{ id: 'example', name: 'example', contextWindow: 272000 }],
+      appliedContextWindows: [{ id: 'example', contextWindow: 272000 }] }),
+    providers: { 'chatgpt-siwc': { apiKeyEnv: 'CHATGPT_SIWC_TOKEN', models: [{ id: 'example', contextWindow: 272000 }], defaultContextWindow: 128000 } },
+    fetch: async () => Response.json({ models: [{ slug: 'example', context_window: 272000, max_context_window: 872000 }] }),
+    beforeSettingsMutate(ops) {
+      if (ops.some(op => op.value?.models?.[0]?.contextWindow === 872000)) {
+        const metadata = JSON.parse(readFileSync(process.env.DSH_CHATGPT_BIND_FILE))
+        assert.deepEqual(metadata.pendingContextWindows, [{ id: 'example', contextWindow: 872000 }], 'intent must be durable before the route write')
+      }
+    },
+    afterSettingsMutate(ops) {
+      if (!interrupted && ops.some(op => op.value?.models?.[0]?.contextWindow === 872000)) {
+        interrupted = true
+        throw new Error('synthetic interruption after settings write')
+      }
+    },
+  })
+  try {
+    await pollUntil(async () => { const status = await plugin.status(); return status.lastSyncAt ? status : null })
+    assert.equal(interrupted, true)
+    assert.equal(plugin.sections['llm-pi-ai'].providers['chatgpt-siwc'].models[0].contextWindow, 872000)
+    assert.deepEqual(JSON.parse(readFileSync(process.env.DSH_CHATGPT_BIND_FILE)).pendingContextWindows, [{ id: 'example', contextWindow: 872000 }])
+    await plugin.intervalCallbacks[0]()
+    const metadata = JSON.parse(readFileSync(process.env.DSH_CHATGPT_BIND_FILE))
+    assert.deepEqual(metadata.appliedContextWindows, [{ id: 'example', contextWindow: 872000 }])
+    assert.equal(metadata.pendingContextWindows, undefined)
+  } finally { delete process.env.DSH_CHATGPT_EXTENDED_CONTEXT; await plugin.cleanup() }
+}
+
+// Recovery after an interruption between a settings write and provenance
+// commit must recognize the applied extended budget as automatic.
+{
+  delete process.env.DSH_CHATGPT_EXTENDED_CONTEXT
+  const plugin = await startPlugin({
+    session: seedSession(),
+    bindFlag: seedFlag({ modelCatalogVersion: 5, extendedContext: false,
+      models: [{ id: 'example', name: 'example', contextWindow: 272000 }],
+      appliedContextWindows: [{ id: 'example', contextWindow: 272000 }],
+      pendingContextWindows: [{ id: 'example', contextWindow: 872000 }] }),
+    providers: { 'chatgpt-siwc': { apiKeyEnv: 'CHATGPT_SIWC_TOKEN', models: [{ id: 'example', contextWindow: 872000 }], defaultContextWindow: 128000 } },
+    fetch: async () => { throw new Error('unexpected synthetic request') },
+  })
+  try {
+    await pollUntil(async () => (await plugin.status()).ok)
+    assert.equal(plugin.sections['llm-pi-ai'].providers['chatgpt-siwc'].models[0].contextWindow, 272000)
+    const flag = JSON.parse(readFileSync(process.env.DSH_CHATGPT_BIND_FILE))
+    assert.deepEqual(flag.appliedContextWindows, [{ id: 'example', contextWindow: 272000 }])
+    assert.equal(flag.pendingContextWindows, undefined)
+  } finally { await plugin.cleanup() }
+}
+// An unknown mode marker cannot turn an extended cache into a normal cache.
+for (const marker of [undefined, 'false', null]) {
+  const plugin = await startPlugin({
+    session: seedSession(),
+    bindFlag: seedFlag({ modelCatalogVersion: 5, extendedContext: marker,
+      models: [{ id: 'example', name: 'example', contextWindow: 872000, standardContextWindow: 272000 }] }),
+    fetch: async () => { throw networkError('ENOTFOUND', 'synthetic offline') },
+  })
+  try {
+    await pollUntil(async () => (await plugin.status()).ok)
+    assert.equal(plugin.sections['llm-pi-ai'].providers['chatgpt-siwc'].models[0].contextWindow, 272000)
+  } finally { await plugin.cleanup() }
+}
+
 // 目录一直拉不到：沿用旧缓存、路由照常写、版本号不升级，下轮再试。
 // =====================================================================================
 {
@@ -594,7 +825,7 @@ for (const enabled of [true, false]) {
 // =====================================================================================
 // A4：重新绑定中途拉模型失败 → 恢复旧会话，而不是把登录删掉
 // =====================================================================================
-{
+for (const downgrade of [false, true]) {
   const { privateKey, publicKey } = generateKeyPairSync('rsa', { modulusLength: 2048 })
   const jwk = publicKey.export({ format: 'jwk' })
   const kid = 'test-key-fp'
@@ -607,9 +838,25 @@ for (const enabled of [true, false]) {
     return header + '.' + payload + '.' + signature
   }
   let pendingNonce = null
+  let credentialCleared = false
+  let prematureInjection = false
   const plugin = await startPlugin({
     session: seedSession(),
-    bindFlag: seedFlag({ models: [] }),
+    bindFlag: downgrade ? seedFlag({ modelCatalogVersion: 5, extendedContext: true,
+      models: [{ id: 'old', name: 'old', contextWindow: 872000, standardContextWindow: 272000 }],
+      appliedContextWindows: [{ id: 'old', contextWindow: 872000 }] }) : seedFlag({ models: [] }),
+    providers: downgrade ? { 'chatgpt-siwc': { apiKeyEnv: 'CHATGPT_SIWC_TOKEN', models: [{ id: 'old', contextWindow: 872000 }], defaultContextWindow: 128000 } } : undefined,
+    initialValues: downgrade ? [['CHATGPT_SIWC_TOKEN', 'access-a1']] : undefined,
+    afterCredentialUnset(name) { if (name === 'CHATGPT_SIWC_TOKEN') credentialCleared = true },
+    beforeCredentialSet(name, _value, sections) {
+      if (downgrade && name === 'CHATGPT_SIWC_TOKEN' && sections['llm-pi-ai'].providers['chatgpt-siwc']?.models[0]?.contextWindow === 872000) prematureInjection = true
+    },
+    beforeSettingsMutate(operations) {
+      if (downgrade && operations.some(op => op.value?.models?.[0]?.contextWindow === 272000)) {
+        assert.equal(credentialCleared, true, 'clear old credential before attempting downgrade')
+        throw new Error('synthetic settings unavailable')
+      }
+    },
     fetch: async function (url, options) {
       const target = String(url)
       if (target === 'https://auth.openai.com/api/accounts/oauth/token') {
@@ -632,6 +879,12 @@ for (const enabled of [true, false]) {
     },
   })
   try {
+    if (downgrade) {
+      await pollUntil(async () => { const s = await plugin.status(); return s.lastSyncAt && s.error ? s : null })
+      assert.equal(plugin.values.has('CHATGPT_SIWC_TOKEN'), false)
+      assert.equal(credentialCleared, true)
+      assert.equal(prematureInjection, false, 'downgrade cannot inject before the safe route is committed')
+    }
     const started = await plugin.rpc('startCodexOAuth', { language: 'en' })
     assert.equal(started.data.ok, true)
     const authorize = new URL(started.data.authorizeUrl)
@@ -647,12 +900,17 @@ for (const enabled of [true, false]) {
       const s = await plugin.status()
       return !s.oauthInFlight && s.error ? s : null
     })
-    assert.equal(status.error && status.error.code, 'models.dns')
+    assert.equal(status.error && status.error.code, downgrade ? 'route.create-failed' : 'models.dns')
     const record = plugin.records.get('chatgpt-sub/session')
     assert.ok(record, '重绑失败不许把旧登录删掉')
     assert.equal(record.payload.accessToken, 'access-a1', '旧会话必须原样恢复')
     assert.equal(record.payload.refreshToken, 'refresh-a1')
-    console.log('A4 rebind failure restores previous session: PASS')
+    if (downgrade) {
+      assert.equal(plugin.sections['llm-pi-ai'].providers['chatgpt-siwc'].models[0].contextWindow, 872000)
+      assert.equal(plugin.values.has('CHATGPT_SIWC_TOKEN'), false, 'rollback must not re-enable the old expanded route')
+      assert.equal(prematureInjection, false)
+    }
+    console.log(downgrade ? 'failed opt-out and OAuth rollback keep old route disabled: PASS' : 'A4 rebind failure restores previous session: PASS')
   } finally {
     await plugin.cleanup()
   }
