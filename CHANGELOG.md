@@ -2,6 +2,13 @@
 
 本项目的版本记录遵循 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/) 与 [语义化版本](https://semver.org/lang/zh-CN/)。
 
+## [1.1.4](https://github.com/songoao25/dsh-chatgpt-sub/compare/v1.1.3...v1.1.4) (2026-12-30)
+
+
+### Bug Fixes
+
+* **proxy:** preserve session affinity headers for prompt cache ([#133](https://github.com/songoao25/dsh-chatgpt-sub/issues/133)) ([8d08be8](https://github.com/songoao25/dsh-chatgpt-sub/commit/8d08be824b93fd8f074b2173c92733bdbdafb0db))
+
 ## [1.1.3](https://github.com/songoao25/dsh-chatgpt-sub/compare/v1.1.2...v1.1.3) (2026-12-29)
 
 
