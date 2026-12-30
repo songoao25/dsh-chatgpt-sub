@@ -31,6 +31,7 @@ const files = [
   'test-failure-paths.mjs',
   'test-install-owner.mjs',
   'test-proxy-options.mjs',
+  'test-session-affinity.mjs',
   'test-account-storage.mjs',
   'test-account-migration.mjs',
   'test-legacy-rollback-runtime.mjs',
