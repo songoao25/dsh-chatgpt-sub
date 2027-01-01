@@ -345,4 +345,25 @@ await check('GitHub 钉死/包管理器归属：官方不可用并明确解释�
   app.unmount()
 })
 
+await check('DSH 托管的精确版本安装：全自动更新，绝不说成被 profile 钉死、只提示不覆盖', async () => {
+  // 真实 profile 里 DSH 把依赖存成精确版本（如 "1.1.4"），自更新闸门会给出 selfUpdateAllowed=false。
+  // 但 hostAuto 路由由 DSH updateBundle 负责更新，页面不能同时显示「不能覆盖」和「自动更新」。
+  const pinned = { ...hosted, runningVersion: '1.1.4', diskVersion: '1.1.4', latest: '1.1.4', available: false, installOwner: { owner: 'package-manager', reason: 'pinned-version', spec: '1.1.4', selfUpdateAllowed: false } }
+  const upToDate = await mounted({ handlers: { getUpdateState: () => pinned } })
+  assert.match(upToDate.text(), /ui\.updateUpToDate/)
+  assert.match(upToDate.text(), /ui\.updateAutoManaged/)
+  assert.doesNotMatch(upToDate.text(), /ui\.updateManagedByPackageManager/)
+  assert.doesNotMatch(upToDate.text(), /ui\.updateSourcePinned/)
+  assert.equal(upToDate.hasButton('check'), false)
+  assert.equal(upToDate.hasButton('install'), false)
+  upToDate.unmount()
+
+  const newer = await mounted({ handlers: { getUpdateState: () => ({ ...pinned, latest: '1.1.5', available: true }) } })
+  assert.match(newer.text(), /ui\.updateAutoPending/)
+  assert.match(newer.text(), /ui\.updateAutoManaged/)
+  assert.doesNotMatch(newer.text(), /ui\.updateManagedByPackageManager/)
+  assert.doesNotMatch(newer.text(), /ui\.updateSourcePinned/)
+  newer.unmount()
+})
+
 console.log(`${passed} update component behavior checks passed`)

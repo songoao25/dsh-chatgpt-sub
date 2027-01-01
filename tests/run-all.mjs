@@ -7,6 +7,7 @@ import { dirname, join } from 'node:path'
 const root = dirname(fileURLToPath(new URL('../package.json', import.meta.url)))
 const files = [
   'test-update-host.mjs',
+  'test-update-host-managed.mjs',
   'test-update-client.mjs',
   'test-update-routing.mjs',
   'test-go-surface.mjs',

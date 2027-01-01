@@ -73,6 +73,7 @@ for (const pattern of [
   /const hostAuto = hostRegistry && !officialActive/,
   /const hostManagedGit = managedByHost && route\.strategy === 'git'/,
   /rollbackSupported: !officialActive && !hostAuto && !hostManagedGit/,
+  /installOwner: managedByHost \? null : update\.installOwner/,
   /setUpdateSource: async function \(args\)/,
   /describeInstallOwner\(PACKAGE_DIR, PACKAGE_NAME\)/,
   /autoInstallAllowed: function \(\)/,

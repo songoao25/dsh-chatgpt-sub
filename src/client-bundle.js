@@ -578,16 +578,18 @@ module.exports = {
       if (state) {
         var latest = state.latest;
         var held = state.holdVersion && state.holdVersion === latest;
-        // 版本归属在包管理器手上时（profile 的 spec 钉死了来源/精确版本/tag）：自更新只报告
-        // 不落地，点了「安装」也不会装 —— 卡头直接说明白，并把安装按钮收掉，免得点了没反应。
-        var managed = state.installOwner && state.installOwner.selfUpdateAllowed === false;
-        var managedSpec = managed && state.installOwner.spec ? state.installOwner.spec : '';
         // 双通道 / 宿主托管状态（host 侧从 update-kit 的 route + install-owner 得出）：
         //   officialActive：用户显式切到 DSH 官方更新页 → 只读；
         //   hostAutoMode：默认来源，registry 安装由本插件调度宿主 updateBundle → 只读；
         //   hostGitMode：固定 commit Git 由 DSH 插件页手动更新 → 只读；
         //   其余才是本插件自更新（仍受 install-owner 闸门约束）。
-        var officialAvailable = state.managedByHost === true;
+        var managedByHost = state.managedByHost === true;
+        // 「包管理器固定」只说明本插件自更新不能落盘。DSH 托管安装（managedByHost）的
+        // profile 精确版本是 DSH 的正常写法，更新由 DSH 的 updateBundle 完成，不能拿它当
+        // 不能自动更新的理由，否则页面会把全自动更新说成只提示不覆盖（互相矛盾）。
+        var managed = !managedByHost && state.installOwner && state.installOwner.selfUpdateAllowed === false;
+        var managedSpec = managed && state.installOwner.spec ? state.installOwner.spec : '';
+        var officialAvailable = managedByHost;
         var officialActive = officialAvailable && state.updateSource === 'official';
         var hostAutoMode = officialAvailable && !officialActive && state.hostAuto === true;
         var hostGitMode = officialAvailable && !officialActive && state.hostManagedGit === true;
