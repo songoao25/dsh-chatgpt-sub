@@ -791,6 +791,10 @@ export default {
         updateSourceRequested: requestedSource,
         // 本地备份只属于本插件的自更新引擎；官方/宿主托管的更新由宿主负责失败恢复与回滚。
         rollbackSupported: !officialActive && !hostAuto && !hostManagedGit,
+        // 宿主能托管更新时，自更新 install-owner 闸门不参与：registry 安装在 profile 里的
+        // 精确版本（如 1.1.4）是 DSH 的正常写法，updateBundle 自己会把它换到新版；把旧闸门
+        // 带出去只会让页面误报「被 profile 钉死、自动更新只提示不覆盖」。
+        installOwner: managedByHost ? null : update.installOwner,
         disabled: update.disabled === true,
         lastCheckAt: lastCheckAt,
         lastError: lastError,
